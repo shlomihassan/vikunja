@@ -19,6 +19,7 @@ package migration
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"code.vikunja.io/api/pkg/db"
 	"code.vikunja.io/api/pkg/files"
@@ -159,6 +160,7 @@ func TestInsertFromStructure(t *testing.T) {
 	t.Run("done tasks stay done when placed in an imported bucket", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
 
+		doneAt := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
 		structure := []*models.ProjectWithTasksAndBuckets{
 			{
 				Project: models.Project{Title: "Done bucket import"},
@@ -168,6 +170,7 @@ func TestInsertFromStructure(t *testing.T) {
 				Tasks: []*models.TaskWithComments{
 					{Task: models.Task{Title: "Archived task", Done: true, BucketID: 1}},
 					{Task: models.Task{Title: "Open task", Done: false, BucketID: 1}},
+					{Task: models.Task{Title: "Task done earlier", Done: true, DoneAt: doneAt, BucketID: 1}},
 				},
 			},
 		}
@@ -185,6 +188,14 @@ func TestInsertFromStructure(t *testing.T) {
 			"task_id":   structure[0].Tasks[0].ID,
 			"bucket_id": structure[0].Buckets[0].ID,
 		}, false)
+
+		s := db.NewSession()
+		defer s.Close()
+		task := &models.Task{}
+		found, err := s.ID(structure[0].Tasks[2].ID).Get(task)
+		require.NoError(t, err)
+		require.True(t, found)
+		assert.WithinDuration(t, doneAt, task.DoneAt, time.Second, "an explicit done_at is kept")
 	})
 	t.Run("reuses existing labels across imports", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
