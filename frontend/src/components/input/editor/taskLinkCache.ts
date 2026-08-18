@@ -9,11 +9,8 @@ function isPermanentError(e: unknown): boolean {
 	return status === 403 || status === 404
 }
 
-/**
- * Session-wide cache so every pill for the same task shares one request.
- * 403/404 stay cached (the pill degrades to a plain link); other failures
- * are evicted so a later mount can retry.
- */
+// One request per task id shared by all pills. 403/404 stay cached (pill degrades to a
+// plain link); other failures are evicted so a later mount can retry.
 export function fetchTaskForLink(id: number): Promise<ITask> {
 	const cached = cache.get(id)
 	if (cached) {

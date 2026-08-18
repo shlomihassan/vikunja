@@ -8,14 +8,8 @@ import TaskLinkView from './TaskLinkView.vue'
 
 const PLAIN_ANCHOR_ATTRIBUTES = ['href', 'target', 'rel']
 
-/**
- * Inline node for links to tasks on this Vikunja instance.
- *
- * Only exists in memory: a plain `<a href>` whose text equals its href and
- * whose href points at `/tasks/:id` is upgraded on parse and serialized back
- * to the same plain anchor, so stored content never carries special markup.
- * Anchors with custom text fall through to the regular Link mark.
- */
+// In-memory only: a plain <a href> whose text equals its same-origin /tasks/:id href
+// is upgraded on parse and serialized back to the same anchor, so stored HTML stays plain.
 export const TaskLink = Node.create({
 	name: 'taskLink',
 

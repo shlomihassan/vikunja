@@ -5,8 +5,7 @@ import {useConfigStore} from '@/stores/config'
 
 interface AppBase {
 	origin: string
-	/** always ends with a trailing slash */
-	pathname: string
+	pathname: string // with trailing slash
 }
 
 function getAcceptedBases(): AppBase[] {
@@ -15,12 +14,12 @@ function getAcceptedBases(): AppBase[] {
 		pathname: getFullBaseUrl(),
 	}]
 
-	// Permalinks the app itself generates (comment links, notification mails) use the configured
-	// frontend url, which can differ from the origin the user currently has open.
 	if (getActivePinia() === undefined) {
 		return bases
 	}
 
+	// Permalinks the app generates (comment links, mails) use the configured frontend url,
+	// which can differ from the open origin.
 	const {frontendUrl} = useConfigStore()
 	if (!frontendUrl) {
 		return bases
@@ -45,11 +44,8 @@ function getAcceptedBases(): AppBase[] {
 	return bases
 }
 
-/**
- * Returns the task id if `href` points at this app's task detail route
- * (matching either the current origin or the configured frontend url,
- * respecting the base path), otherwise null.
- */
+// Task id when `href` is this app's task detail route (current origin or configured
+// frontend url, base path aware), else null.
 export function parseTaskIdFromUrl(href: string): number | null {
 	if (!href) {
 		return null
