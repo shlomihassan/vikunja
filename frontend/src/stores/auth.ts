@@ -8,7 +8,7 @@ import UserModel, {getDisplayName, fetchAvatarBlobUrl, invalidateAvatarCache} fr
 import AvatarService from '@/services/avatar'
 import UserSettingsService from '@/services/userSettings'
 import {getToken, refreshToken, removeToken, saveToken} from '@/helpers/auth'
-import {clearTaskLinkCache} from '@/components/input/editor/taskLinkCache'
+import {clearTaskLinkCache} from '@/helpers/taskLinkCache'
 import {useWebSocket} from '@/composables/useWebSocket'
 import {setModuleLoading} from '@/stores/helper'
 import {success, error} from '@/message'
@@ -302,6 +302,8 @@ export const useAuthStore = defineStore('auth', () => {
 		const response = await HTTP.post('/shares/' + hash + '/auth', {
 			password: password,
 		})
+		// A link share token is a different identity than whoever was logged in.
+		clearTaskLinkCache()
 		saveToken(response.data.token, false)
 		// Reset the debounce so checkAuth() actually parses the new link share
 		// JWT instead of silently returning due to the 1-minute throttle.
@@ -562,7 +564,6 @@ export const useAuthStore = defineStore('auth', () => {
 		}
 
 		removeToken()
-		clearTaskLinkCache()
 		const loggedInVia = getLoggedInVia()
 		window.localStorage.clear() // Clear all settings and history we might have saved in local storage.
 		lastUserInfoRefresh.value = null
