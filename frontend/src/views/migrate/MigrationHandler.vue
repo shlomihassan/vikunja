@@ -4,7 +4,8 @@
 		<p>{{ $t('migrate.descriptionDo') }}</p>
 
 		<template v-if="message === '' && lastMigrationStartedAt === null && !migrationJustStarted">
-			<template v-if="isMigrating === false">
+			<!-- the credentials form stays mounted while migrating so its input survives an error -->
+			<template v-if="isMigrating === false || migrator.isCredentialsMigrator">
 				<template v-if="migrator.isFileMigrator">
 					<p>{{ $t('migrate.importUpload', {name: migrator.name}) }}</p>
 					<Message
@@ -18,7 +19,7 @@
 						ref="uploadInput"
 						class="is-hidden"
 						type="file"
-						@change="migrate"
+						@change="migrate()"
 					>
 					<XButton
 						:loading="migrationFileService.loading"
@@ -28,96 +29,13 @@
 						{{ $t('migrate.upload') }}
 					</XButton>
 				</template>
-				<form
+				<MigrationCredentialsForm
 					v-else-if="migrator.isCredentialsMigrator"
-					class="credentials-form"
-					@submit.prevent="migrate"
-				>
-					<p>{{ $t('migrate.credentials.description', {name: migrator.name}) }}</p>
-					<Message
-						v-if="migrationError"
-						variant="danger"
-						class="mbe-4"
-					>
-						{{ migrationError }}
-					</Message>
-					<FormField
-						id="migration-url"
-						v-model="credentials.url"
-						v-focus
-						:label="$t('migrate.credentials.url', {name: migrator.name})"
-						:placeholder="$t('migrate.credentials.urlPlaceholder')"
-						:error="credentialsErrors.url"
-						type="url"
-						autocomplete="url"
-						required
-					/>
-					<div class="field">
-						<label class="label">{{ $t('migrate.credentials.authMethod') }}</label>
-						<div class="control auth-method">
-							<label class="radio">
-								<input
-									v-model="authMethod"
-									type="radio"
-									name="auth-method"
-									value="token"
-								>
-								{{ $t('migrate.credentials.authToken') }}
-							</label>
-							<label class="radio">
-								<input
-									v-model="authMethod"
-									type="radio"
-									name="auth-method"
-									value="password"
-								>
-								{{ $t('migrate.credentials.authPassword') }}
-							</label>
-						</div>
-					</div>
-					<template v-if="authMethod === 'token'">
-						<FormField
-							id="migration-token"
-							v-model="credentials.token"
-							:label="$t('migrate.credentials.token')"
-							:placeholder="$t('migrate.credentials.tokenPlaceholder', {name: migrator.name})"
-							:error="credentialsErrors.token"
-							type="password"
-							autocomplete="off"
-						/>
-						<p class="help">
-							{{ $t('migrate.credentials.tokenHelp', {name: migrator.name}) }}
-						</p>
-					</template>
-					<template v-else>
-						<FormField
-							id="migration-username"
-							v-model="credentials.username"
-							:label="$t('migrate.credentials.username')"
-							:error="credentialsErrors.username"
-							type="text"
-							autocomplete="off"
-						/>
-						<FormField
-							id="migration-password"
-							v-model="credentials.password"
-							:label="$t('migrate.credentials.password')"
-							:error="credentialsErrors.username"
-							type="password"
-							autocomplete="off"
-						/>
-						<p class="help">
-							{{ $t('migrate.credentials.passwordHelp', {name: migrator.name}) }}
-						</p>
-					</template>
-					<XButton
-						:loading="migrationService.loading"
-						:disabled="migrationService.loading || undefined"
-						@click="migrate"
-					>
-						{{ $t('migrate.credentials.start') }}
-					</XButton>
-				</form>
+					:migrator-name="migrator.name"
+					:loading="migrationService.loading"
+					:error="migrationError"
+					@submit="migrate"
+				/>
 				<template v-else>
 					<p>{{ $t('migrate.authorize', {name: migrator.name}) }}</p>
 					<XButton
@@ -167,7 +85,7 @@
 				{{ $t('migrate.alreadyMigrated2') }}
 			</p>
 			<div class="migration-buttons">
-				<XButton @click="migrate">
+				<XButton @click="confirmMigrateAgain">
 					{{ $t('migrate.confirm') }}
 				</XButton>
 				<XButton
@@ -211,12 +129,12 @@ export default {
 </script>
 
 <script setup lang="ts">
-import {computed, reactive, ref, shallowReactive} from 'vue'
+import {computed, ref, shallowReactive} from 'vue'
 import {useI18n} from 'vue-i18n'
 
 import Logo from '@/assets/logo.svg?component'
 import Message from '@/components/misc/Message.vue'
-import FormField from '@/components/input/FormField.vue'
+import MigrationCredentialsForm from './MigrationCredentialsForm.vue'
 
 import AbstractMigrationService, {type MigrationConfig} from '@/services/migrator/abstractMigration'
 import AbstractMigrationFileService from '@/services/migrator/abstractMigrationFile'
@@ -250,52 +168,31 @@ const migrationError = ref('')
 
 const migrator = computed<Migrator>(() => MIGRATORS[props.service])
 
-const authMethod = ref<'token' | 'password'>('token')
-const credentials = reactive({url: '', token: '', username: '', password: ''})
-const credentialsErrors = reactive<{url: string | null, token: string | null, username: string | null}>({url: null, token: null, username: null})
-
-function buildCredentialsConfig(): MigrationConfig | null {
-	const url = credentials.url.trim()
-	credentialsErrors.url = url === '' ? t('migrate.credentials.urlRequired', {name: migrator.value.name}) : null
-	if (authMethod.value === 'token') {
-		credentialsErrors.token = credentials.token.trim() === '' ? t('migrate.credentials.tokenRequired') : null
-		credentialsErrors.username = null
-	} else {
-		credentialsErrors.token = null
-		credentialsErrors.username = credentials.username.trim() === '' || credentials.password === ''
-			? t('migrate.credentials.credentialsRequired')
-			: null
-	}
-	if (credentialsErrors.url || credentialsErrors.token || credentialsErrors.username) {
-		return null
-	}
-	return authMethod.value === 'token'
-		? {url, token: credentials.token.trim()}
-		: {url, username: credentials.username.trim(), password: credentials.password}
-}
-
 // eslint-disable-next-line vue/no-ref-object-reactivity-loss
-const migrationService = shallowReactive(new AbstractMigrationService(migrator.value.id))
+const migrationService = shallowReactive(new AbstractMigrationService(migrator.value.id, migrator.value.isCredentialsMigrator ? 'v2' : 'v1'))
 // eslint-disable-next-line vue/no-ref-object-reactivity-loss
 const migrationFileService = shallowReactive(new AbstractMigrationFileService(migrator.value.id))
 
 useTitle(() => t('migrate.titleService', {name: migrator.value.name}))
 
 async function initMigration() {
-	if (migrator.value.isFileMigrator || migrator.value.isCredentialsMigrator) {
+	if (migrator.value.isFileMigrator) {
 		return
 	}
 
-	authUrl.value = await migrationService.getAuthUrl().then(({url}) => url)
+	if (!migrator.value.isCredentialsMigrator) {
+		authUrl.value = await migrationService.getAuthUrl().then(({url}) => url)
 
-	const TOKEN_HASH_PREFIX = '#token='
-	migratorAuthCode.value = location.hash.startsWith(TOKEN_HASH_PREFIX)
-		? location.hash.substring(TOKEN_HASH_PREFIX.length)
-		: props.code as string
+		const TOKEN_HASH_PREFIX = '#token='
+		migratorAuthCode.value = location.hash.startsWith(TOKEN_HASH_PREFIX)
+			? location.hash.substring(TOKEN_HASH_PREFIX.length)
+			: props.code as string
 
-	if (!migratorAuthCode.value) {
-		return
+		if (!migratorAuthCode.value) {
+			return
+		}
 	}
+
 	const {started_at, finished_at} = await migrationService.getStatus()
 	if (started_at) {
 		lastMigrationStartedAt.value = parseDateOrNull(started_at)
@@ -311,6 +208,11 @@ async function initMigration() {
 		return
 	}
 
+	// Credentials migrators can't start on their own, they need the form input first.
+	if (migrator.value.isCredentialsMigrator) {
+		return
+	}
+
 	await migrate()
 }
 
@@ -318,16 +220,8 @@ initMigration()
 
 const uploadInput = ref<HTMLInputElement | null>(null)
 
-async function migrate() {
-	let migrationConfig: MigrationConfig | File = {code: migratorAuthCode.value}
-
-	if (migrator.value.isCredentialsMigrator) {
-		const config = buildCredentialsConfig()
-		if (config === null) {
-			return
-		}
-		migrationConfig = config
-	}
+async function migrate(credentialsConfig?: MigrationConfig) {
+	let migrationConfig: MigrationConfig | File = credentialsConfig ?? {code: migratorAuthCode.value}
 
 	isMigrating.value = true
 	lastMigrationFinishedAt.value = null
@@ -356,6 +250,16 @@ async function migrate() {
 	} finally {
 		isMigrating.value = false
 	}
+}
+
+// Credentials migrators have no config yet at this point, so reset the status to show the form again.
+function confirmMigrateAgain() {
+	if (!migrator.value.isCredentialsMigrator) {
+		return migrate()
+	}
+
+	lastMigrationStartedAt.value = null
+	lastMigrationFinishedAt.value = null
 }
 </script>
 
@@ -448,16 +352,6 @@ async function migrate() {
 			background-color: var(--primary);
 		}
 	}
-}
-
-.credentials-form {
-	max-inline-size: 500px;
-}
-
-.auth-method {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 1rem;
 }
 
 .migration-buttons {

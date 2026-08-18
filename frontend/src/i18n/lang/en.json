@@ -704,7 +704,8 @@
       "tokenHelp": "An API key must be created for your account by a {name} administrator. Copying the token from the browser does not work.",
       "username": "Username or email",
       "password": "Password",
-      "credentialsRequired": "Please enter your username and password.",
+      "usernameRequired": "Please enter your username.",
+      "passwordRequired": "Please enter your password.",
       "passwordHelp": "Only works for local {name} accounts without two-factor authentication. Accounts using single sign-on need an API key.",
       "start": "Start import"
     },
@@ -1513,7 +1514,12 @@
     "13002": "The provided link share password is invalid.",
     "13003": "The provided link share token is invalid.",
     "14001": "The provided api token is invalid.",
-    "14002": "The permission {permission} of group {group} is invalid."
+    "14002": "The permission {permission} of group {group} is invalid.",
+    "14005": "A migration from this service is already running. Please wait until it is done.",
+    "14006": "Planka rejected the provided credentials. Check the URL and the API key or username and password.",
+    "14007": "The Planka account requires two-factor authentication. Use an API key instead of username and password.",
+    "14009": "A Planka URL and either an API key or username and password are required.",
+    "14010": "Could not reach a Planka API at the given URL. Check the URL and that Vikunja can reach the instance."
   },
   "about": {
     "title": "About",
