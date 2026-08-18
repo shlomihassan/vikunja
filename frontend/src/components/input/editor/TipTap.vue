@@ -201,6 +201,7 @@ import Mention from '@tiptap/extension-mention'
 import {TaskList} from '@tiptap/extension-list'
 import {TaskItemWithId} from './taskItemWithId'
 import {BlockquoteWithCommentId} from './blockquoteWithCommentId'
+import {TaskLink} from './taskLink'
 import HardBreak from '@tiptap/extension-hard-break'
 
 import Commands from './commands'
@@ -492,6 +493,7 @@ const extensions : Extensions = [
 		)).test(href),
 		protocols: additionalLinkProtocols,
 	}),
+	TaskLink,
 	Table.configure({
 		resizable: true,
 	}),
