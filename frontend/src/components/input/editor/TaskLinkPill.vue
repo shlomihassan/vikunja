@@ -92,8 +92,8 @@ watch([taskId, taskLinkCacheVersion], async ([id], previous) => {
 	}
 	const cacheVersion = taskLinkCacheVersion.value
 	const identityVersion = taskLinkIdentityVersion.value
-	// Keep a stale task visible across a refetch instead of flashing back to the raw url.
-	if (state.value.status !== 'loaded' || id !== previous?.[0]) {
+	// Keep the current pill (stale task or fallback link) across a refetch of the same id.
+	if (id !== previous?.[0]) {
 		state.value = {status: 'loading'}
 	}
 	const superseded = () => taskId.value !== id
