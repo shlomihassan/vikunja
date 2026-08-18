@@ -18,7 +18,6 @@ package planka
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -68,7 +67,7 @@ func (f *fakePlanka) handler() http.Handler {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/access-tokens":
 			var body map[string]any
-			require.NoError(f.t, json.NewDecoder(r.Body).Decode(&body))
+			assert.NoError(f.t, json.NewDecoder(r.Body).Decode(&body))
 			assert.Equal(f.t, "user@example.com", body["emailOrUsername"])
 			assert.Equal(f.t, "secret", body["password"])
 			_, hasHTTPOnly := body["withHttpOnlyToken"]
@@ -288,8 +287,8 @@ func TestLoginMissingCredentials(t *testing.T) {
 	require.NoError(t, err)
 
 	var errInvalid *ErrInvalidConfig
-	assert.ErrorAs(t, c.login("", "", ""), &errInvalid)
-	assert.ErrorAs(t, c.login("", "user", ""), &errInvalid)
+	require.ErrorAs(t, c.login("", "", ""), &errInvalid)
+	require.ErrorAs(t, c.login("", "user", ""), &errInvalid)
 }
 
 func TestFetchCommentsPaginates(t *testing.T) {
@@ -340,7 +339,7 @@ func TestDownloadCapsSize(t *testing.T) {
 	require.NoError(t, c.login("key", "", ""))
 
 	_, err = c.download("7", "big.bin")
-	require.True(t, errors.Is(err, errAttachmentTooLarge), "got %v", err)
+	require.ErrorIs(t, err, errAttachmentTooLarge, "got %v", err)
 
 	buf, err := c.download("8", "small.bin")
 	require.NoError(t, err)

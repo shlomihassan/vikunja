@@ -51,6 +51,15 @@ func (mw *MigrationWeb) RegisterMigrator(g *echo.Group) {
 	registeredMigrators[ms.Name()] = mw
 }
 
+// RegisterCredentialsMigrator registers status/migrate for migrators that take their credentials in the
+// migrate body and therefore have no auth url.
+func (mw *MigrationWeb) RegisterCredentialsMigrator(g *echo.Group) {
+	ms := mw.MigrationStruct()
+	g.GET("/"+ms.Name()+"/status", mw.Status)
+	g.POST("/"+ms.Name()+"/migrate", mw.Migrate)
+	registeredMigrators[ms.Name()] = mw
+}
+
 // AuthURL is the web handler to get the auth url
 func (mw *MigrationWeb) AuthURL(c *echo.Context) error {
 	ms := mw.MigrationStruct()
@@ -70,6 +79,12 @@ func StartMigration(ms migration.Migrator, u *user2.User) error {
 
 	if !stats.StartedAt.IsZero() && stats.FinishedAt.IsZero() {
 		return &migration.ErrMigrationAlreadyRunning{StartedAt: stats.StartedAt}
+	}
+
+	if cc, ok := ms.(migration.CredentialsChecker); ok {
+		if err := cc.CheckCredentials(); err != nil {
+			return err
+		}
 	}
 
 	return events.Dispatch(&MigrationRequestedEvent{

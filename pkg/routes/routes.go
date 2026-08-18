@@ -72,6 +72,7 @@ import (
 	csvmigrator "code.vikunja.io/api/pkg/modules/migration/csv"
 	migrationHandler "code.vikunja.io/api/pkg/modules/migration/handler"
 	microsofttodo "code.vikunja.io/api/pkg/modules/migration/microsoft-todo"
+	"code.vikunja.io/api/pkg/modules/migration/planka"
 	"code.vikunja.io/api/pkg/modules/migration/ticktick"
 	"code.vikunja.io/api/pkg/modules/migration/todoist"
 	"code.vikunja.io/api/pkg/modules/migration/trello"
@@ -1000,6 +1001,14 @@ func registerMigrations(m *echo.Group) {
 		}
 		microsoftTodoMigrationHandler.RegisterMigrator(m)
 	}
+
+	// Planka Migrator (always enabled - needs no api keys)
+	plankaMigrationHandler := &migrationHandler.MigrationWeb{
+		MigrationStruct: func() migration.Migrator {
+			return &planka.Migrator{}
+		},
+	}
+	plankaMigrationHandler.RegisterCredentialsMigrator(m)
 
 	// Vikunja File Migrator
 	vikunjaFileMigrationHandler := &migrationHandler.FileMigratorWeb{

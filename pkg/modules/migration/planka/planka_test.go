@@ -64,7 +64,10 @@ func fixtureServer(t *testing.T) *httptest.Server {
 			return
 		}
 		content, err := os.ReadFile(filepath.Join("testdata", f))
-		require.NoError(t, err)
+		if !assert.NoError(t, err) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		_, _ = w.Write(content)
 	}))
 	t.Cleanup(srv.Close)
