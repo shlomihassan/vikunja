@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"math"
+	"time"
 
 	"xorm.io/xorm"
 
@@ -333,6 +334,17 @@ func createProjectWithEverything(s *xorm.Session, project *models.ProjectWithTas
 			if err != nil {
 				log.Debugf("[creating structure] Error while updating task bucket %d for task %d: %s", bucketID, task.ID, err.Error())
 				return
+			}
+			// Creating a done task puts it in the view's default done bucket; moving it out of there
+			// into the imported bucket flips done back to false. Restore the imported state.
+			if task.Done {
+				if task.DoneAt.IsZero() {
+					task.DoneAt = time.Now()
+				}
+				_, err = s.Where("id = ?", task.ID).Cols("done", "done_at").Update(task)
+				if err != nil {
+					return
+				}
 			}
 		} else if bucketID > 0 {
 			log.Debugf("[creating structure] No bucket created for original bucket id %d", task.BucketID)
