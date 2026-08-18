@@ -111,14 +111,15 @@ func (c *client) loginWithToken(token string) error {
 	return &ErrInvalidCredentials{}
 }
 
+// probeMe calls GET /api/users/me. Anything but 200 or 401 means there is no Planka api at the url.
 func (c *client) probeMe() (me *plankaUserResponse, status int, err error) {
 	me = &plankaUserResponse{}
 	status, err = c.getRaw("/api/users/me", nil, me)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, &ErrNoPlankaAtURL{Reason: err.Error()}
 	}
 	if status != http.StatusOK && status != http.StatusUnauthorized {
-		return nil, 0, fmt.Errorf("planka returned status %d for /api/users/me", status)
+		return nil, 0, &ErrNoPlankaAtURL{Reason: fmt.Sprintf("status %d for /api/users/me", status)}
 	}
 	return me, status, nil
 }
@@ -141,7 +142,7 @@ func (c *client) loginWithPassword(username, password string) error {
 
 	resp, err := c.hc.Do(req) //nolint:gosec // SSRF protection is handled by the SSRF-safe client
 	if err != nil {
-		return fmt.Errorf("could not reach planka: %w", err)
+		return &ErrNoPlankaAtURL{Reason: err.Error()}
 	}
 	defer resp.Body.Close()
 
@@ -167,7 +168,7 @@ func (c *client) loginWithPassword(username, password string) error {
 		}
 		return fmt.Errorf("planka refused the login: %s", result.Message)
 	default:
-		return fmt.Errorf("planka login returned status %d", resp.StatusCode)
+		return &ErrNoPlankaAtURL{Reason: fmt.Sprintf("status %d for /api/access-tokens", resp.StatusCode)}
 	}
 
 	c.apiKey, c.jwt, c.ownsJWT = "", result.Item, true

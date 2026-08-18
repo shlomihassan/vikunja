@@ -97,3 +97,24 @@ func (err *ErrInvalidConfig) HTTPError() web.HTTPError {
 		Message:  "A Planka url and either a token or username and password are required.",
 	}
 }
+
+// ErrNoPlankaAtURL is returned when the url does not answer like a Planka api (unreachable, 404, ...).
+type ErrNoPlankaAtURL struct {
+	Reason string
+}
+
+func (err *ErrNoPlankaAtURL) Error() string {
+	return "No Planka api found at the given url: " + err.Reason
+}
+
+// ErrCodeNoPlankaAtURL holds the unique world-error code of this error
+const ErrCodeNoPlankaAtURL = 14010
+
+// HTTPError holds the http error description
+func (err *ErrNoPlankaAtURL) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusBadRequest,
+		Code:     ErrCodeNoPlankaAtURL,
+		Message:  "Could not reach a Planka API at the given url. Check the url and that Vikunja can reach the instance.",
+	}
+}

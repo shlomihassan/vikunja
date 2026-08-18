@@ -241,6 +241,22 @@ func TestLoginTokenRejected(t *testing.T) {
 	require.ErrorAs(t, err, &errInvalid)
 }
 
+func TestLoginNoPlankaAtURL(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	var errNoPlanka *ErrNoPlankaAtURL
+	require.ErrorAs(t, c.login("key", "", ""), &errNoPlanka)
+	require.ErrorAs(t, c.login("", "user@example.com", "secret"), &errNoPlanka)
+
+	// nothing listening
+	c, err = newClient("http://127.0.0.1:1")
+	require.NoError(t, err)
+	require.ErrorAs(t, c.login("key", "", ""), &errNoPlanka)
+}
+
 func TestLoginWithPassword(t *testing.T) {
 	f, srv := newFake(t)
 	f.loginJWT = "sessionjwt"
