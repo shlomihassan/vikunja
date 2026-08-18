@@ -398,6 +398,7 @@ func customFieldsMarkdown(values []plankaCustomFieldValue, groups map[string]pla
 			continue
 		}
 		if _, has := fields[v.CustomFieldID]; !has {
+			log.Debugf("[Planka Migration] Skipping value of unknown custom field %s", v.CustomFieldID)
 			continue
 		}
 		if _, seen := valuesByGroup[v.CustomFieldGroupID]; !seen {

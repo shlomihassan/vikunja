@@ -105,7 +105,7 @@ func fetchBoard(c *client, boardID string) (*plankaBoardData, error) {
 			continue
 		}
 		if err := fetchArchivedCards(c, l.ID, bd); err != nil {
-			log.Errorf("[Planka Migration] Could not fetch cards of archive list %s on board %s, skipping: %s", l.ID, boardID, err)
+			log.Errorf("[Planka Migration] Could not fetch all cards of archive list %s on board %s, keeping the ones already fetched: %s", l.ID, boardID, err)
 		}
 	}
 
@@ -115,8 +115,7 @@ func fetchBoard(c *client, boardID string) (*plankaBoardData, error) {
 		}
 		comments, users, err := fetchComments(c, card.ID)
 		if err != nil {
-			log.Errorf("[Planka Migration] Could not fetch comments of card %s, skipping: %s", card.ID, err)
-			continue
+			log.Errorf("[Planka Migration] Could not fetch all comments of card %s, keeping the %d already fetched: %s", card.ID, len(comments), err)
 		}
 		bd.Comments[card.ID] = comments
 		bd.Users = append(bd.Users, users...)
@@ -169,6 +168,12 @@ func fetchArchivedCards(c *client, listID string, bd *plankaBoardData) error {
 		if last.ID == beforeID {
 			return nil
 		}
+		// planka rejects a cursor without before[listChangedAt]; cards with a null one sort first, so
+		// this can only happen on a first page which is already complete in the common case.
+		if last.ListChangedAt == nil {
+			log.Warningf("[Planka Migration] Card %s of list %s has no listChangedAt, cannot page further, the remaining archived cards of that list are not imported", last.ID, listID)
+			return nil
+		}
 		beforeAt, beforeID = last.ListChangedAt, last.ID
 	}
 }
@@ -182,7 +187,7 @@ func fetchComments(c *client, cardID string) ([]plankaComment, []plankaUser, err
 	)
 	for page := 0; ; page++ {
 		if page >= maxPages {
-			return nil, nil, fmt.Errorf("comments of card %s did not end after %d pages", cardID, maxPages)
+			return all, users, fmt.Errorf("comments of card %s did not end after %d pages", cardID, maxPages)
 		}
 
 		query := url.Values{}
@@ -192,7 +197,7 @@ func fetchComments(c *client, cardID string) ([]plankaComment, []plankaUser, err
 
 		resp := &commentsResponse{}
 		if err := c.get("/api/cards/"+url.PathEscape(cardID)+"/comments", query, resp); err != nil {
-			return nil, nil, err
+			return all, users, err
 		}
 		if len(resp.Items) == 0 {
 			break
