@@ -35,6 +35,7 @@
 					:loading="migrationService.loading"
 					:error="migrationError"
 					@submit="migrate"
+					@clearError="migrationError = ''"
 				/>
 				<template v-else>
 					<p>{{ $t('migrate.authorize', {name: migrator.name}) }}</p>

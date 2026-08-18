@@ -21,7 +21,6 @@
 			:error="credentialsErrors.url"
 			type="url"
 			autocomplete="url"
-			required
 		/>
 		<fieldset class="field">
 			<legend class="label">
@@ -118,6 +117,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
 	submit: [config: MigrationConfig],
+	clearError: [],
 }>()
 
 const {t} = useI18n({useScope: 'global'})
@@ -132,6 +132,8 @@ const credentialsErrors = reactive<{
 }>({url: null, token: null, username: null, password: null})
 
 function submit() {
+	emit('clearError')
+
 	const url = credentials.url.trim()
 	credentialsErrors.url = url === '' ? t('migrate.credentials.urlRequired', {name: props.migratorName}) : null
 
