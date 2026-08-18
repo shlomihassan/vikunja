@@ -1,23 +1,27 @@
 <template>
+	<span
+		v-if="state.status === 'invalid'"
+		class="task-link-pill task-link-pill--invalid"
+	>{{ href }}</span>
 	<a
-		v-if="state === 'error'"
+		v-else-if="state.status === 'error'"
 		:href="href"
 		class="task-link-pill task-link-pill--fallback"
 		target="_blank"
 		rel="noopener noreferrer nofollow"
 	>{{ href }}</a>
 	<span
-		v-else-if="state === 'loading' || task === null"
+		v-else-if="state.status === 'loading'"
 		class="task-link-pill task-link-pill--loading"
 	>{{ href }}</span>
 	<TaskGlanceTooltip
-		v-else
-		:task="task"
+		v-else-if="state.status === 'loaded'"
+		:task="state.task"
 	>
 		<a
 			:href="href"
 			class="task-link-pill task-link-pill--task"
-			:class="{'task-link-pill--done': task.done}"
+			:class="{'task-link-pill--done': state.task.done}"
 			@click="onClick"
 		>
 			<span
@@ -25,12 +29,14 @@
 				class="task-link-pill__project"
 			>{{ projectPrefix }} ›</span>
 			<span class="task-link-pill__identifier">{{ identifier }}</span>
-			<span class="task-link-pill__title">{{ task.title }}</span>
-			<Icon
-				v-if="task.done"
-				icon="check-double"
-				class="task-link-pill__done"
-			/>
+			<span class="task-link-pill__title">{{ state.task.title }}</span>
+			<template v-if="state.task.done">
+				<Icon
+					icon="check-double"
+					class="task-link-pill__done"
+				/>
+				<span class="is-sr-only">{{ $t('task.attributes.done') }}</span>
+			</template>
 		</a>
 	</TaskGlanceTooltip>
 </template>
@@ -40,6 +46,7 @@ import {computed, inject, ref, watch} from 'vue'
 
 import type {ITask} from '@/modelTypes/ITask'
 import {getTaskIdentifier} from '@/models/task'
+import {getProjectTitle} from '@/helpers/getProjectTitle'
 import {parseTaskIdFromUrl} from '@/helpers/parseTaskIdFromUrl'
 import {useBaseStore} from '@/stores/base'
 import {useProjectStore} from '@/stores/projects'
@@ -47,6 +54,12 @@ import TaskGlanceTooltip from '@/components/tasks/partials/TaskGlanceTooltip.vue
 
 import {fetchTaskForLink} from './taskLinkCache'
 import {taskLinkCurrentProjectIdKey} from './taskLinkContext'
+
+type PillState =
+	| {status: 'loading'}
+	| {status: 'loaded', task: ITask}
+	| {status: 'error'}
+	| {status: 'invalid'}
 
 const props = defineProps<{
 	href: string
@@ -62,62 +75,67 @@ const providedProjectId = inject(taskLinkCurrentProjectIdKey, null)
 
 const currentProjectId = computed(() => providedProjectId?.value ?? (baseStore.currentProject?.id || undefined))
 
-const state = ref<'loading' | 'loaded' | 'error'>('loading')
-const task = ref<ITask | null>(null)
+const state = ref<PillState>({status: 'loading'})
 
 const taskId = computed(() => parseTaskIdFromUrl(props.href))
 
 watch(taskId, async (id) => {
-	task.value = null
 	if (id === null) {
-		state.value = 'error'
+		state.value = {status: 'invalid'}
 		return
 	}
-	state.value = 'loading'
+	state.value = {status: 'loading'}
 	try {
-		const loaded = await fetchTaskForLink(id)
+		const task = await fetchTaskForLink(id)
 		if (taskId.value !== id) {
 			return
 		}
-		task.value = loaded
-		state.value = 'loaded'
+		state.value = {status: 'loaded', task}
 	} catch {
 		if (taskId.value === id) {
-			state.value = 'error'
+			state.value = {status: 'error'}
 		}
 	}
 }, {immediate: true})
 
-const identifier = computed(() => getTaskIdentifier(task.value))
+const identifier = computed(() => state.value.status === 'loaded'
+	? getTaskIdentifier(state.value.task)
+	: '')
 
 const projectPrefix = computed(() => {
-	if (task.value === null) {
+	if (state.value.status !== 'loaded') {
 		return ''
 	}
-	if (currentProjectId.value === task.value.projectId) {
+	const {projectId} = state.value.task
+	if (currentProjectId.value === projectId) {
 		return ''
 	}
-	return projectStore.projects[task.value.projectId]?.title ?? ''
+	const project = projectStore.projects[projectId]
+	return project ? getProjectTitle(project) : ''
 })
 
 function onClick(e: MouseEvent) {
+	// Leave modified/non-primary clicks to the browser so they can open a new tab.
+	if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+		return
+	}
 	e.preventDefault()
-	if (task.value !== null) {
-		emit('open', task.value)
+	if (state.value.status === 'loaded') {
+		emit('open', state.value.task)
 	}
 }
 </script>
 
-<style lang="scss">
+<style lang="scss" scoped>
 .task-link-pill--task {
 	display: inline-flex;
 	align-items: center;
 	gap: .35em;
 	max-inline-size: 100%;
 	padding: .05em .5em;
-	border: 1px solid var(--grey-200);
+	border: 1px solid var(--grey-300);
 	border-radius: 9999px;
-	background: var(--grey-100);
+	background: var(--grey-200);
 	color: var(--text);
 	text-decoration: none;
 	line-height: 1.5;
@@ -125,14 +143,14 @@ function onClick(e: MouseEvent) {
 	transition: background-color $transition, border-color $transition;
 
 	&:hover {
-		background: var(--grey-200);
-		border-color: var(--grey-300);
+		background: var(--grey-300);
+		border-color: var(--grey-400);
 		color: var(--text);
 	}
 
 	.task-link-pill__project,
 	.task-link-pill__identifier {
-		color: var(--grey-500);
+		color: var(--grey-600);
 		font-size: .85em;
 		white-space: nowrap;
 	}
@@ -150,7 +168,7 @@ function onClick(e: MouseEvent) {
 
 	&.task-link-pill--done .task-link-pill__title {
 		text-decoration: line-through;
-		color: var(--grey-500);
+		color: var(--grey-600);
 	}
 }
 

@@ -17,6 +17,10 @@ vi.mock('@/stores/projects', () => ({
 	useProjectStore: () => projectStore,
 }))
 
+vi.mock('@/helpers/getProjectTitle', () => ({
+	getProjectTitle: (project: {title: string}) => project.title,
+}))
+
 import TaskLinkPill from './TaskLinkPill.vue'
 import {taskLinkCurrentProjectIdKey} from './taskLinkContext'
 
@@ -42,6 +46,7 @@ async function mountPill(props: Partial<{href: string}> = {}, provide: Record<sy
 		},
 		global: {
 			provide,
+			mocks: {$t: (key: string) => key},
 			stubs: {
 				TaskGlanceTooltip: {template: '<span><slot /></span>'},
 				Icon: {template: '<i />'},
@@ -82,11 +87,12 @@ describe('TaskLinkPill', () => {
 		expect(wrapper.find('.task-link-pill__identifier').text()).toBe('#12')
 	})
 
-	it('marks done tasks', async () => {
+	it('marks done tasks visually and for screen readers', async () => {
 		fetchTaskForLink.mockResolvedValue(makeTask({done: true}))
 		const wrapper = await mountPill()
 
 		expect(wrapper.find('.task-link-pill--done').exists()).toBe(true)
+		expect(wrapper.find('.task-link-pill--done .is-sr-only').text()).toBe('task.attributes.done')
 	})
 
 	it('shows the project name when the task lives in another project', async () => {
@@ -129,6 +135,14 @@ describe('TaskLinkPill', () => {
 		expect(link.text()).toBe(HREF)
 	})
 
+	it('renders the href as text without an anchor when it is not a task url', async () => {
+		const wrapper = await mountPill({href: 'https://example.com/'})
+
+		expect(wrapper.find('a').exists()).toBe(false)
+		expect(wrapper.find('.task-link-pill--invalid').text()).toBe('https://example.com/')
+		expect(fetchTaskForLink).not.toHaveBeenCalled()
+	})
+
 	it('emits open with the task instead of following the anchor', async () => {
 		fetchTaskForLink.mockResolvedValue(makeTask())
 		const wrapper = await mountPill()
@@ -136,5 +150,14 @@ describe('TaskLinkPill', () => {
 		await wrapper.find('a.task-link-pill--task').trigger('click')
 
 		expect(wrapper.emitted('open')?.[0]?.[0]).toMatchObject({id: 5})
+	})
+
+	it('lets modified clicks through so the link can open in a new tab', async () => {
+		fetchTaskForLink.mockResolvedValue(makeTask())
+		const wrapper = await mountPill()
+
+		await wrapper.find('a.task-link-pill--task').trigger('click', {ctrlKey: true})
+
+		expect(wrapper.emitted('open')).toBeUndefined()
 	})
 })
