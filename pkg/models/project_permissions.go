@@ -29,8 +29,8 @@ import (
 // CanWrite return whether the user can write on that project or not
 func (p *Project) CanWrite(s *xorm.Session, a web.Auth) (bool, error) {
 
-	// The favorite project can't be edited
-	if p.ID == FavoritesPseudoProject.ID {
+	// Favorites and saved filters aggregate tasks from real projects, they have no row of their own to write to.
+	if p.ID < 1 {
 		return false, nil
 	}
 
