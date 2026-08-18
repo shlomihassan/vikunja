@@ -92,6 +92,7 @@ import {getTaskIdentifier} from '@/models/task'
 import {formatDisplayDate} from '@/helpers/time/formatDate'
 import {getDisplayName} from '@/models/user'
 import {isEditorContentEmpty} from '@/helpers/editorContentEmpty'
+import {getTopLayerContainer} from '@/helpers/getTopLayerContainer'
 
 import Labels from '@/components/tasks/partials/Labels.vue'
 import ChecklistSummary from '@/components/tasks/partials/ChecklistSummary.vue'
@@ -111,8 +112,6 @@ const canHover = useMediaQuery('(hover: hover) and (pointer: fine)')
 const triggerRef = ref<HTMLElement | null>(null)
 const tooltipRef = ref<HTMLElement | null>(null)
 const showTooltip = ref(false)
-// A trigger inside an open <dialog> must teleport into it: body-level content
-// renders below the browser's top layer regardless of z-index.
 const teleportTarget = ref<HTMLElement | string>('body')
 let hoverTimeout: ReturnType<typeof setTimeout> | null = null
 
@@ -173,7 +172,7 @@ function handleMouseEnter() {
 
 	// Set timeout to show tooltip after 1 second
 	hoverTimeout = setTimeout(async () => {
-		teleportTarget.value = triggerRef.value?.closest('dialog[open]') ?? 'body'
+		teleportTarget.value = getTopLayerContainer(triggerRef.value)
 		showTooltip.value = true
 		// Wait for the tooltip to be rendered in the DOM
 		await nextTick()
