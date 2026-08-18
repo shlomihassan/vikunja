@@ -19,6 +19,7 @@ package planka
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -194,6 +195,7 @@ func (c *converter) convertBoard(bd *plankaBoardData, project *models.ProjectWit
 		groupsByID[g.ID] = g
 	}
 	fieldsByID := map[string]plankaCustomField{}
+	maps.Copy(fieldsByID, c.data.BaseCustomFields)
 	for _, f := range bd.CustomFields {
 		fieldsByID[f.ID] = f
 	}
@@ -215,7 +217,6 @@ func (c *converter) convertBoard(bd *plankaBoardData, project *models.ProjectWit
 		return positionOrInf(lists[i].Position) < positionOrInf(lists[j].Position)
 	})
 
-	taskIndex := 0
 	for _, list := range lists {
 		c.bucketID++
 		bucket := &models.Bucket{
@@ -233,14 +234,12 @@ func (c *converter) convertBoard(bd *plankaBoardData, project *models.ProjectWit
 		})
 
 		for _, card := range cards {
-			taskIndex++
 			task := &models.TaskWithComments{
 				Task: models.Task{
 					Title:    card.Name,
 					BucketID: bucket.ID,
 					Done:     card.IsClosed || list.Type == listTypeClosed || list.Type == listTypeArchive,
 					Created:  timeOrZero(card.CreatedAt),
-					Position: float64(taskIndex) * math.Pow(2, 16),
 				},
 			}
 			if card.DueDate != nil {
@@ -332,6 +331,9 @@ func listTitle(l plankaList) string {
 	if l.Name != nil && *l.Name != "" {
 		return *l.Name
 	}
+	if l.Type == "" {
+		return "List"
+	}
 	return strings.ToUpper(l.Type[:1]) + l.Type[1:]
 }
 
@@ -394,6 +396,9 @@ func customFieldsMarkdown(values []plankaCustomFieldValue, groups map[string]pla
 	groupIDs := []string{}
 	for _, v := range values {
 		if v.Content == "" {
+			continue
+		}
+		if _, has := fields[v.CustomFieldID]; !has {
 			continue
 		}
 		if _, seen := valuesByGroup[v.CustomFieldGroupID]; !seen {

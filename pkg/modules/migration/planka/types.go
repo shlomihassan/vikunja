@@ -50,7 +50,6 @@ type plankaList struct {
 	ID       string   `json:"id"`
 	Name     *string  `json:"name"`
 	Type     string   `json:"type"`
-	BoardID  string   `json:"boardId"`
 	Position *float64 `json:"position"`
 }
 
@@ -63,7 +62,6 @@ type plankaCard struct {
 	CommentsTotal     int        `json:"commentsTotal"`
 	Position          *float64   `json:"position"`
 	ListID            string     `json:"listId"`
-	BoardID           string     `json:"boardId"`
 	CoverAttachmentID *string    `json:"coverAttachmentId"`
 	ListChangedAt     *time.Time `json:"listChangedAt"`
 	CreatedAt         *time.Time `json:"createdAt"`
@@ -95,10 +93,7 @@ type plankaTask struct {
 	Position    float64 `json:"position"`
 }
 
-const (
-	attachmentTypeFile = "file"
-	attachmentTypeLink = "link"
-)
+const attachmentTypeLink = "link"
 
 type plankaAttachment struct {
 	ID        string     `json:"id"`
@@ -109,7 +104,6 @@ type plankaAttachment struct {
 	Data      struct {
 		URL      string `json:"url"`
 		MimeType string `json:"mimeType"`
-		Size     int64  `json:"size"`
 	} `json:"data"`
 }
 
@@ -154,6 +148,7 @@ type projectsResponse struct {
 	Included struct {
 		Boards                []plankaBoard                `json:"boards"`
 		BaseCustomFieldGroups []plankaBaseCustomFieldGroup `json:"baseCustomFieldGroups"`
+		CustomFields          []plankaCustomField          `json:"customFields"`
 	} `json:"included"`
 }
 
@@ -211,5 +206,6 @@ type plankaData struct {
 	CurrentUserID         string
 	Users                 map[string]plankaUser
 	BaseCustomFieldGroups map[string]plankaBaseCustomFieldGroup
+	BaseCustomFields      map[string]plankaCustomField
 	Projects              []*plankaProjectData
 }

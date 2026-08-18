@@ -20,10 +20,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -35,57 +31,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fixtureServer serves the testdata payloads like a Planka v2 instance would.
-func fixtureServer(t *testing.T) *httptest.Server {
-	fixtures := map[string]string{
-		"/api/projects":            "projects.json",
-		"/api/boards/10":           "board_10.json",
-		"/api/boards/11":           "board_11.json",
-		"/api/boards/20":           "board_20.json",
-		"/api/boards/30":           "board_v1.json",
-		"/api/lists/1003/cards":    "list_1003_cards.json",
-		"/api/cards/2000/comments": "card_2000_comments.json",
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Api-Key") != "key" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/users/me":
-			_, _ = w.Write([]byte(`{"item":{"id":"1","name":"Me","username":"me"}}`))
-			return
-		case "/attachments/3000/download/cover.png":
-			_, _ = w.Write([]byte("PNG!"))
-			return
-		}
-		f, has := fixtures[r.URL.Path]
-		if !has || r.URL.Query().Has("before[id]") {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		content, err := os.ReadFile(filepath.Join("testdata", f))
-		if !assert.NoError(t, err) {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		_, _ = w.Write(content)
-	}))
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-func fixtureClient(t *testing.T) *client {
-	srv := fixtureServer(t)
-	c, err := newClient(srv.URL)
-	require.NoError(t, err)
-	require.NoError(t, c.login("key", "", ""))
-	return c
+// plankaFixtures are the testdata payloads a Planka v2 instance would answer with.
+var plankaFixtures = map[string]string{
+	"/api/projects":            "projects.json",
+	"/api/boards/10":           "board_10.json",
+	"/api/boards/11":           "board_11.json",
+	"/api/boards/20":           "board_20.json",
+	"/api/boards/30":           "board_v1.json",
+	"/api/lists/1003/cards":    "list_1003_cards.json",
+	"/api/cards/2000/comments": "card_2000_comments.json",
 }
 
 func TestFetchAll(t *testing.T) {
-	c := fixtureClient(t)
+	f, srv := newFake(t)
+	f.validAPIKey = "key"
+	f.fixtures = plankaFixtures
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	require.NoError(t, c.login("key", "", ""))
 
 	data, err := fetchAll(c)
 	require.NoError(t, err)
@@ -117,15 +81,28 @@ func TestFetchAll(t *testing.T) {
 }
 
 func TestFetchBoardV1Unsupported(t *testing.T) {
-	c := fixtureClient(t)
+	f, srv := newFake(t)
+	f.validAPIKey = "key"
+	f.fixtures = plankaFixtures
 
-	_, err := fetchBoard(c, "30")
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	require.NoError(t, c.login("key", "", ""))
+
+	_, err = fetchBoard(c, "30")
 	var errVersion *ErrUnsupportedVersion
 	require.ErrorAs(t, err, &errVersion)
 }
 
 func TestConvertPlankaToVikunja(t *testing.T) {
-	c := fixtureClient(t)
+	f, srv := newFake(t)
+	f.validAPIKey = "key"
+	f.fixtures = plankaFixtures
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	require.NoError(t, c.login("key", "", ""))
+
 	data, err := fetchAll(c)
 	require.NoError(t, err)
 
@@ -197,7 +174,6 @@ func TestConvertPlankaToVikunja(t *testing.T) {
 	t.Run("order and done state", func(t *testing.T) {
 		assert.Equal(t, "Zeroth card", boardA.Tasks[0].Title, "cards sorted by position")
 		assert.Equal(t, "First card", boardA.Tasks[1].Title)
-		assert.Less(t, boardA.Tasks[0].Position, boardA.Tasks[1].Position)
 
 		assert.False(t, tasksByTitle["Zeroth card"].Done)
 		assert.Equal(t, bucketByTitle["To Do"], tasksByTitle["Zeroth card"].BucketID)
@@ -290,7 +266,9 @@ func indexOf(s, sub string) int {
 
 func TestMigrate(t *testing.T) {
 	db.LoadAndAssertFixtures(t)
-	srv := fixtureServer(t)
+	f, srv := newFake(t)
+	f.validAPIKey = "key"
+	f.fixtures = plankaFixtures
 	u := &user.User{ID: 1}
 
 	m := &Migrator{URL: srv.URL + "/api/", Token: "key"}
@@ -309,6 +287,7 @@ func TestMigrate(t *testing.T) {
 	db.AssertExists(t, "tasks", map[string]interface{}{"title": "Archived card", "created_by_id": u.ID, "done": true}, false)
 	db.AssertExists(t, "buckets", map[string]interface{}{"title": "Archive", "created_by_id": u.ID}, false)
 	db.AssertExists(t, "labels", map[string]interface{}{"title": "Bug", "hex_color": "e83855", "created_by_id": u.ID}, false)
-	db.AssertExists(t, "task_comments", map[string]interface{}{"author_id": u.ID}, false)
+	db.AssertExists(t, "task_comments", map[string]interface{}{"comment": "<p>Reply from me</p>", "author_id": u.ID}, false)
+	db.AssertExists(t, "task_comments", map[string]interface{}{"comment": "<p><em>Other Person</em>:</p>\n<p>Hello from <em>someone else</em></p>", "author_id": u.ID}, false)
 	db.AssertExists(t, "files", map[string]interface{}{"name": "cover.png", "created_by_id": u.ID}, false)
 }

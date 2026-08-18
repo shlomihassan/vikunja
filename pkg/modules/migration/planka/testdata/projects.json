@@ -14,7 +14,9 @@
       {"id": "20", "position": 65536, "name": "Only Board", "projectId": "200"}
     ],
     "boardMemberships": [],
-    "customFields": [],
+    "customFields": [
+      {"id": "5101", "position": 65536, "name": "Estimate", "showOnFrontOfCard": true, "baseCustomFieldGroupId": "900", "customFieldGroupId": null}
+    ],
     "notificationServices": [],
     "users": [
       {"id": "1", "name": "Me", "username": "me", "email": "me@example.com"}

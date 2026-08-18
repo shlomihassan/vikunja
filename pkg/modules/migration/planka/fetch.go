@@ -25,8 +25,8 @@ import (
 	"code.vikunja.io/api/pkg/log"
 )
 
-// plankaPageSize is Planka's hard LIMIT for the endless-list card and comment endpoints.
-const plankaPageSize = 50
+// maxPages stops the paged loops from spinning forever on a server that keeps returning cards.
+const maxPages = 10000
 
 func fetchAll(c *client) (*plankaData, error) {
 	log.Debugf("[Planka Migration] Fetching projects")
@@ -40,9 +40,14 @@ func fetchAll(c *client) (*plankaData, error) {
 		CurrentUserID:         c.currentUserID,
 		Users:                 map[string]plankaUser{},
 		BaseCustomFieldGroups: map[string]plankaBaseCustomFieldGroup{},
+		BaseCustomFields:      map[string]plankaCustomField{},
 	}
 	for _, g := range projects.Included.BaseCustomFieldGroups {
 		data.BaseCustomFieldGroups[g.ID] = g
+	}
+	// fields of base groups only come with the projects, board payloads don't repeat them
+	for _, f := range projects.Included.CustomFields {
+		data.BaseCustomFields[f.ID] = f
 	}
 
 	boardsByProject := map[string][]plankaBoard{}
@@ -129,14 +134,16 @@ func fetchArchivedCards(c *client, listID string, bd *plankaBoardData) error {
 		beforeAt *time.Time
 		beforeID string
 	)
-	for {
+	for page := 0; ; page++ {
+		if page >= maxPages {
+			return fmt.Errorf("cards of list %s did not end after %d pages", listID, maxPages)
+		}
+
 		query := url.Values{}
 		if beforeID != "" {
-			at := ""
 			if beforeAt != nil {
-				at = beforeAt.UTC().Format(time.RFC3339Nano)
+				query.Set("before[listChangedAt]", beforeAt.UTC().Format(time.RFC3339Nano))
 			}
-			query.Set("before[listChangedAt]", at)
 			query.Set("before[id]", beforeID)
 		}
 
@@ -159,7 +166,7 @@ func fetchArchivedCards(c *client, listID string, bd *plankaBoardData) error {
 		bd.CustomFieldValues = append(bd.CustomFieldValues, resp.Included.CustomFieldValues...)
 
 		last := resp.Items[len(resp.Items)-1]
-		if len(resp.Items) < plankaPageSize || last.ID == beforeID {
+		if last.ID == beforeID {
 			return nil
 		}
 		beforeAt, beforeID = last.ListChangedAt, last.ID
@@ -173,7 +180,11 @@ func fetchComments(c *client, cardID string) ([]plankaComment, []plankaUser, err
 		users    []plankaUser
 		beforeID string
 	)
-	for {
+	for page := 0; ; page++ {
+		if page >= maxPages {
+			return nil, nil, fmt.Errorf("comments of card %s did not end after %d pages", cardID, maxPages)
+		}
+
 		query := url.Values{}
 		if beforeID != "" {
 			query.Set("beforeId", beforeID)
@@ -191,7 +202,7 @@ func fetchComments(c *client, cardID string) ([]plankaComment, []plankaUser, err
 		users = append(users, resp.Included.Users...)
 
 		last := resp.Items[len(resp.Items)-1]
-		if len(resp.Items) < plankaPageSize || last.ID == beforeID {
+		if last.ID == beforeID {
 			break
 		}
 		beforeID = last.ID
