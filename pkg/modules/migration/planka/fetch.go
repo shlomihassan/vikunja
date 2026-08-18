@@ -19,6 +19,7 @@ package planka
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"time"
 
@@ -130,7 +131,7 @@ func fetchBoard(c *client, boardID string) (*plankaBoardData, error) {
 // the cards and their included data into bd.
 func fetchArchivedCards(c *client, listID string, bd *plankaBoardData) error {
 	var (
-		beforeAt *time.Time
+		beforeAt time.Time
 		beforeID string
 	)
 	for page := 0; ; page++ {
@@ -140,9 +141,7 @@ func fetchArchivedCards(c *client, listID string, bd *plankaBoardData) error {
 
 		query := url.Values{}
 		if beforeID != "" {
-			if beforeAt != nil {
-				query.Set("before[listChangedAt]", beforeAt.UTC().Format(time.RFC3339Nano))
-			}
+			query.Set("before[listChangedAt]", beforeAt.UTC().Format(time.RFC3339Nano))
 			query.Set("before[id]", beforeID)
 		}
 
@@ -174,17 +173,16 @@ func fetchArchivedCards(c *client, listID string, bd *plankaBoardData) error {
 			log.Warningf("[Planka Migration] Card %s of list %s has no listChangedAt, cannot page further, the remaining archived cards of that list are not imported", last.ID, listID)
 			return nil
 		}
-		beforeAt, beforeID = last.ListChangedAt, last.ID
+		beforeAt, beforeID = *last.ListChangedAt, last.ID
 	}
 }
 
 // fetchComments pages GET /api/cards/:id/comments (sorted id DESC) and returns them oldest first.
-func fetchComments(c *client, cardID string) ([]plankaComment, []plankaUser, error) {
-	var (
-		all      []plankaComment
-		users    []plankaUser
-		beforeID string
-	)
+func fetchComments(c *client, cardID string) (all []plankaComment, users []plankaUser, err error) {
+	// planka sorts newest first; partial results returned with an error must be ordered as well
+	defer func() { slices.Reverse(all) }()
+
+	var beforeID string
 	for page := 0; ; page++ {
 		if page >= maxPages {
 			return all, users, fmt.Errorf("comments of card %s did not end after %d pages", cardID, maxPages)
@@ -213,8 +211,5 @@ func fetchComments(c *client, cardID string) ([]plankaComment, []plankaUser, err
 		beforeID = last.ID
 	}
 
-	for i, j := 0, len(all)-1; i < j; i, j = i+1, j-1 {
-		all[i], all[j] = all[j], all[i]
-	}
 	return all, users, nil
 }
