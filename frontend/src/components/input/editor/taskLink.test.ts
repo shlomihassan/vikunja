@@ -93,3 +93,85 @@ describe('TaskLink extension', () => {
 		editor.destroy()
 	})
 })
+
+describe('TaskLink paste handling', () => {
+	const createEditor = (content: string = '<p></p>') => {
+		return new Editor({
+			extensions: [
+				StarterKit,
+				TaskLink,
+			],
+			content,
+		})
+	}
+
+	const countTaskLinks = (editor: Editor) => {
+		let count = 0
+		editor.state.doc.descendants(node => {
+			if (node.type.name === 'taskLink') {
+				count++
+			}
+		})
+		return count
+	}
+
+	it('inserts a taskLink node when pasting a bare task url', () => {
+		const editor = createEditor()
+		editor.commands.focus('end')
+
+		editor.view.pasteText(TASK_URL)
+
+		expect(countTaskLinks(editor)).toBe(1)
+		expect(editor.getHTML()).toBe(`<p><a href="${TASK_URL}">${TASK_URL}</a></p>`)
+
+		editor.destroy()
+	})
+
+	it('does not pill-ify a task url pasted as part of a longer text', () => {
+		const editor = createEditor()
+		editor.commands.focus('end')
+
+		editor.view.pasteText(`see ${TASK_URL} please`)
+
+		expect(countTaskLinks(editor)).toBe(0)
+		expect(editor.getText()).toContain(`see ${TASK_URL} please`)
+
+		editor.destroy()
+	})
+
+	it('leaves pastes inside code blocks alone', () => {
+		const editor = createEditor('<pre><code></code></pre>')
+		editor.commands.focus('end')
+
+		editor.view.pasteText(TASK_URL)
+
+		expect(countTaskLinks(editor)).toBe(0)
+		expect(editor.getHTML()).toContain(`<code>${TASK_URL}</code>`)
+
+		editor.destroy()
+	})
+
+	it('does not pill-ify when text is selected (link mark applies instead)', () => {
+		const editor = createEditor('<p>hello</p>')
+		editor.commands.setTextSelection({from: 1, to: 6})
+
+		editor.view.pasteText(TASK_URL)
+
+		expect(countTaskLinks(editor)).toBe(0)
+		expect(editor.getHTML()).toContain(`href="${TASK_URL}"`)
+		expect(editor.getText()).toBe('hello')
+
+		editor.destroy()
+	})
+
+	it('ignores non-task urls', () => {
+		const editor = createEditor()
+		editor.commands.focus('end')
+
+		editor.view.pasteText('https://example.com/')
+
+		expect(countTaskLinks(editor)).toBe(0)
+
+		editor.destroy()
+	})
+})

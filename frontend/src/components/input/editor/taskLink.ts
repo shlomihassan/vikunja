@@ -1,4 +1,5 @@
 import {Node, mergeAttributes} from '@tiptap/core'
+import {Plugin, PluginKey} from '@tiptap/pm/state'
 import {VueNodeViewRenderer} from '@tiptap/vue-3'
 
 import {parseTaskIdFromUrl} from '@/helpers/parseTaskIdFromUrl'
@@ -71,5 +72,32 @@ export const TaskLink = Node.create({
 
 	addNodeView() {
 		return VueNodeViewRenderer(TaskLinkView)
+	},
+
+	addProseMirrorPlugins() {
+		return [
+			new Plugin({
+				key: new PluginKey('taskLinkPaste'),
+				props: {
+					// Pasting a bare task url becomes a pill immediately instead of
+					// waiting for the next parse. Runs before the markdown paste handler,
+					// which would otherwise route the url (it contains `-`/`#`) through marked.
+					handlePaste: (view, _event, slice) => {
+						const {selection} = view.state
+						if (!selection.empty || selection.$from.parent.type.spec.code) {
+							return false
+						}
+						const text = slice.content.textBetween(0, slice.content.size, ' ').trim()
+						if (/\s/.test(text) || parseTaskIdFromUrl(text) === null) {
+							return false
+						}
+						return this.editor.commands.insertContent({
+							type: this.name,
+							attrs: {href: text},
+						})
+					},
+				},
+			}),
+		]
 	},
 })
