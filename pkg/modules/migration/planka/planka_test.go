@@ -297,7 +297,13 @@ func TestMigrate(t *testing.T) {
 	require.NoError(t, m.Migrate(u))
 
 	db.AssertExists(t, "projects", map[string]interface{}{"title": "Multi Board Project", "owner_id": u.ID}, false)
-	db.AssertExists(t, "projects", map[string]interface{}{"title": "Board A", "owner_id": u.ID}, false)
+	s := db.NewSession()
+	defer s.Close()
+	parent := &models.Project{}
+	_, err := s.Where("title = ?", "Multi Board Project").Get(parent)
+	require.NoError(t, err)
+	db.AssertExists(t, "projects", map[string]interface{}{"title": "Board A", "owner_id": u.ID, "parent_project_id": parent.ID}, false)
+	db.AssertExists(t, "projects", map[string]interface{}{"title": "Board B", "owner_id": u.ID, "parent_project_id": parent.ID}, false)
 	db.AssertExists(t, "projects", map[string]interface{}{"title": "Single Board Project", "owner_id": u.ID}, false)
 	db.AssertExists(t, "tasks", map[string]interface{}{"title": "First card", "created_by_id": u.ID, "done": false}, false)
 	db.AssertExists(t, "tasks", map[string]interface{}{"title": "Archived card", "created_by_id": u.ID, "done": true}, false)

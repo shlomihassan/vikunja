@@ -114,7 +114,7 @@ func convertPlankaToVikunja(data *plankaData, download attachmentDownloader) ([]
 		parent := c.newProject(p.Name, description, nil)
 		result = append(result, parent)
 		for _, b := range p.Boards {
-			child := c.newProject(b.Name, "", &parent.ID)
+			child := c.newProject(b.Name, "", models.Ptr(parent.ID))
 			if err := c.convertBoard(b, child); err != nil {
 				return nil, err
 			}
