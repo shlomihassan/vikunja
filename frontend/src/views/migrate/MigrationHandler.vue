@@ -169,7 +169,7 @@ const migrationError = ref('')
 const migrator = computed<Migrator>(() => MIGRATORS[props.service])
 
 // eslint-disable-next-line vue/no-ref-object-reactivity-loss
-const migrationService = shallowReactive(new AbstractMigrationService(migrator.value.id, migrator.value.isCredentialsMigrator ? 'v2' : 'v1'))
+const migrationService = shallowReactive(new AbstractMigrationService(migrator.value.id))
 // eslint-disable-next-line vue/no-ref-object-reactivity-loss
 const migrationFileService = shallowReactive(new AbstractMigrationFileService(migrator.value.id))
 
