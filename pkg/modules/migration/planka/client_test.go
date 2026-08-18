@@ -119,6 +119,19 @@ func (f *fakePlanka) handler() http.Handler {
 			}
 			assert.Equal(f.t, "51", before)
 			_, _ = w.Write([]byte(`{"items":[{"id":"50","text":"c50","cardId":"42","userId":"1"}],"included":{"users":[]}}`))
+		case "/api/lists/77/cards":
+			q := r.URL.Query()
+			if q.Get("before[id]") == "" {
+				items := []string{}
+				for i := 100; i > 50; i-- {
+					items = append(items, `{"id":"`+strconv.Itoa(i)+`","name":"c`+strconv.Itoa(i)+`","listId":"77","listChangedAt":"2024-01-0`+strconv.Itoa(i%9+1)+`T00:00:00.000Z"}`)
+				}
+				_, _ = w.Write([]byte(`{"items":[` + strings.Join(items, ",") + `],"included":{"users":[],"cardLabels":[{"cardId":"51","labelId":"1"}]}}`))
+				return
+			}
+			assert.Equal(f.t, "51", q.Get("before[id]"))
+			assert.Equal(f.t, "2024-01-07T00:00:00Z", q.Get("before[listChangedAt]"))
+			_, _ = w.Write([]byte(`{"items":[{"id":"50","name":"c50","listId":"77","listChangedAt":"2024-01-01T00:00:00.000Z"}],"included":{"users":[],"cardLabels":[{"cardId":"50","labelId":"1"}]}}`))
 		case "/attachments/7/download/big.bin":
 			_, _ = w.Write(make([]byte, 3*1024*1024))
 		case "/attachments/8/download/small.bin":
@@ -293,6 +306,21 @@ func TestFetchCommentsPaginates(t *testing.T) {
 	assert.Equal(t, "50", comments[0].ID, "oldest first")
 	assert.Equal(t, "100", comments[50].ID)
 	assert.Len(t, f.requestsTo("/api/cards/42/comments"), 2)
+}
+
+func TestFetchArchivedCardsPaginates(t *testing.T) {
+	f, srv := newFake(t)
+	f.validAPIKey = "key"
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	require.NoError(t, c.login("key", "", ""))
+
+	bd := &plankaBoardData{}
+	require.NoError(t, fetchArchivedCards(c, "77", bd))
+	assert.Len(t, bd.Cards, 51)
+	assert.Len(t, bd.CardLabels, 2, "included data of every page is merged")
+	assert.Len(t, f.requestsTo("/api/lists/77/cards"), 2)
 }
 
 func TestDownloadCapsSize(t *testing.T) {
