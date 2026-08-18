@@ -51,13 +51,9 @@ func (mw *MigrationWeb) RegisterMigrator(g *echo.Group) {
 	registeredMigrators[ms.Name()] = mw
 }
 
-// RegisterCredentialsMigrator registers status/migrate for migrators that take their credentials in the
-// migrate body and therefore have no auth url.
-func (mw *MigrationWeb) RegisterCredentialsMigrator(g *echo.Group) {
-	ms := mw.MigrationStruct()
-	g.GET("/"+ms.Name()+"/status", mw.Status)
-	g.POST("/"+ms.Name()+"/migrate", mw.Migrate)
-	registeredMigrators[ms.Name()] = mw
+// RegisterMigratorForEvents makes a migrator known to the migration listener without exposing v1 routes.
+func RegisterMigratorForEvents(factory func() migration.Migrator) {
+	registeredMigrators[factory().Name()] = &MigrationWeb{MigrationStruct: factory}
 }
 
 // AuthURL is the web handler to get the auth url

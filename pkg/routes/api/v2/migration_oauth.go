@@ -92,16 +92,7 @@ func registerOAuthMigrator(api huma.API, enabled bool, factory func() migration.
 		return &migrationAuthURLBody{Body: migrationHandler.AuthURL{URL: factory().AuthURL()}}, nil
 	})
 
-	Register(api, huma.Operation{
-		OperationID: "migration-" + name + "-status",
-		Summary:     "Get the migration status for " + name,
-		Description: "Returns the migration status of the authenticated user for this service, i.e. whether and when they last migrated. Used to prevent starting a second migration while one is running.",
-		Method:      http.MethodGet,
-		Path:        "/migration/" + name + "/status",
-		Tags:        tags,
-	}, func(ctx context.Context, _ *struct{}) (*migrationStatusBody, error) {
-		return migrationOAuthStatus(ctx, factory)
-	})
+	registerMigrationStatus(api, name, tags, factory)
 
 	Register(api, huma.Operation{
 		OperationID: "migration-" + name + "-migrate",
@@ -114,11 +105,24 @@ func registerOAuthMigrator(api huma.API, enabled bool, factory func() migration.
 		DefaultStatus: http.StatusOK,
 		Tags:          tags,
 	}, func(ctx context.Context, in *struct{ Body migrationMigrateBody }) (*migrationStartedBody, error) {
-		return migrationOAuthMigrate(ctx, factory, in.Body)
+		return migrationMigrate(ctx, factory, in.Body)
 	})
 }
 
-func migrationOAuthStatus(ctx context.Context, factory func() migration.Migrator) (*migrationStatusBody, error) {
+func registerMigrationStatus(api huma.API, name string, tags []string, factory func() migration.Migrator) {
+	Register(api, huma.Operation{
+		OperationID: "migration-" + name + "-status",
+		Summary:     "Get the migration status for " + name,
+		Description: "Returns the migration status of the authenticated user for this service, i.e. whether and when they last migrated. Used to prevent starting a second migration while one is running.",
+		Method:      http.MethodGet,
+		Path:        "/migration/" + name + "/status",
+		Tags:        tags,
+	}, func(ctx context.Context, _ *struct{}) (*migrationStatusBody, error) {
+		return migrationStatus(ctx, factory)
+	})
+}
+
+func migrationStatus(ctx context.Context, factory func() migration.Migrator) (*migrationStatusBody, error) {
 	a, err := authFromCtx(ctx)
 	if err != nil {
 		return nil, err
@@ -135,7 +139,7 @@ func migrationOAuthStatus(ctx context.Context, factory func() migration.Migrator
 	return &migrationStatusBody{Body: status}, nil
 }
 
-func migrationOAuthMigrate(ctx context.Context, factory func() migration.Migrator, body migrationMigrateBody) (*migrationStartedBody, error) {
+func migrationMigrate(ctx context.Context, factory func() migration.Migrator, body any) (*migrationStartedBody, error) {
 	a, err := authFromCtx(ctx)
 	if err != nil {
 		return nil, err

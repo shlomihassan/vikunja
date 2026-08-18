@@ -18,13 +18,11 @@ package apiv2
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 
 	"code.vikunja.io/api/pkg/modules/migration"
 	migrationHandler "code.vikunja.io/api/pkg/modules/migration/handler"
 	"code.vikunja.io/api/pkg/modules/migration/planka"
-	"code.vikunja.io/api/pkg/user"
 
 	"github.com/danielgtaylor/huma/v2"
 )
@@ -52,16 +50,10 @@ func registerCredentialsMigrator(api huma.API, factory func() migration.Migrator
 	name := factory().Name()
 	tags := []string{"migration"}
 
-	Register(api, huma.Operation{
-		OperationID: "migration-" + name + "-status",
-		Summary:     "Get the migration status for " + name,
-		Description: "Returns the migration status of the authenticated user for this service, i.e. whether and when they last migrated. Used to prevent starting a second migration while one is running.",
-		Method:      http.MethodGet,
-		Path:        "/migration/" + name + "/status",
-		Tags:        tags,
-	}, func(ctx context.Context, _ *struct{}) (*migrationStatusBody, error) {
-		return migrationOAuthStatus(ctx, factory)
-	})
+	// The migration itself runs asynchronously, so the listener needs to know the migrator as well.
+	migrationHandler.RegisterMigratorForEvents(factory)
+
+	registerMigrationStatus(api, name, tags, factory)
 
 	Register(api, huma.Operation{
 		OperationID: "migration-" + name + "-migrate",
@@ -74,34 +66,6 @@ func registerCredentialsMigrator(api huma.API, factory func() migration.Migrator
 		DefaultStatus: http.StatusOK,
 		Tags:          tags,
 	}, func(ctx context.Context, in *struct{ Body migrationCredentialsBody }) (*migrationStartedBody, error) {
-		return migrationCredentialsMigrate(ctx, factory, in.Body)
+		return migrationMigrate(ctx, factory, in.Body)
 	})
-}
-
-func migrationCredentialsMigrate(ctx context.Context, factory func() migration.Migrator, body migrationCredentialsBody) (*migrationStartedBody, error) {
-	a, err := authFromCtx(ctx)
-	if err != nil {
-		return nil, err
-	}
-	u, err := user.GetFromAuth(a)
-	if err != nil {
-		return nil, translateDomainError(err)
-	}
-
-	ms := factory()
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal(raw, ms); err != nil {
-		return nil, huma.Error400BadRequest("invalid migration payload", err)
-	}
-
-	if err := migrationHandler.StartMigration(ms, u); err != nil {
-		return nil, translateDomainError(err)
-	}
-
-	out := &migrationStartedBody{}
-	out.Body.Message = "Migration was started successfully."
-	return out, nil
 }
