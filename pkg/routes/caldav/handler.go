@@ -106,6 +106,19 @@ func ProjectHandler(c *echo.Context) error {
 	// caldav-go advertises PUT and DELETE unconditionally; pseudo collections
 	// always answer those with 403, so clients would retry forever.
 	if c.Request().Method == http.MethodOptions && models.IsPseudoProjectID(storage.project.ID) {
+		s := db.NewSession()
+		defer s.Close()
+
+		// getProjectFromParam resolves saved filters without a permission check,
+		// so answering 200 here would leak which filter ids exist.
+		can, _, err := storage.project.CanRead(s, u)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "internal server error").Wrap(err)
+		}
+		if !can {
+			return c.String(http.StatusNotFound, "Project not found")
+		}
+
 		log.Debugf("[CALDAV] OPTIONS for read-only pseudo project %d by user %s", storage.project.ID, u.Username)
 		c.Response().Header().Set("DAV", "1, 3, calendar-access")
 		c.Response().Header().Set("Allow", "GET, HEAD, OPTIONS, PROPFIND, REPORT")
