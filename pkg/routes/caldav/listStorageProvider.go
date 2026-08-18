@@ -220,27 +220,22 @@ func (vcls *VikunjaCaldavProjectStorage) GetResourcesByList(rpaths []string) (re
 		return
 	}
 
-	var pseudoTaskIDs map[int64]bool
 	for _, t := range tasks {
 		urlProjectID, ok := uidURLProjects[t.UID]
 		if !ok {
 			continue
 		}
-		// Closes the URL-path leak for calendar-multiget REPORTs
-		// (GHSA-48ch-p4gq-x46x). A pseudo collection serves tasks from other
-		// projects by design, so it is checked by membership instead.
+		// Closes the URL-path leak for calendar-multiget REPORTs (GHSA-48ch-p4gq-x46x).
 		if urlProjectID != t.ProjectID {
-			if !isPseudoProject(urlProjectID) || vcls.project == nil || urlProjectID != vcls.project.ID {
+			if !models.IsPseudoProjectID(urlProjectID) || vcls.project == nil || urlProjectID != vcls.project.ID {
 				continue
 			}
-			if pseudoTaskIDs == nil {
-				pseudoTaskIDs, err = pseudoProjectTaskIDs(s, vcls.user, vcls.project.ID)
-				if err != nil {
-					_ = s.Rollback()
-					return nil, err
-				}
+			inCollection, cerr := vcls.collectionContains(s, t.ID)
+			if cerr != nil {
+				_ = s.Rollback()
+				return nil, cerr
 			}
-			if !pseudoTaskIDs[t.ID] {
+			if !inCollection {
 				continue
 			}
 		}
@@ -291,49 +286,36 @@ func (vcls *VikunjaCaldavProjectStorage) GetResourcesByFilters(rpath string, _ *
 	// return vcls.GetResources(rpath, false)
 }
 
-// isPseudoProject reports whether a project ID addresses a virtual collection -
-// favorites (-1) or a saved filter (<= -2) - instead of a real project row.
-func isPseudoProject(projectID int64) bool {
-	return projectID < 0
-}
-
-// isWritableCollection reports whether tasks can be created in or moved to a
-// collection. Only real projects can: the home-set root (0) holds no tasks and
-// pseudo collections merely aggregate tasks that live elsewhere.
-func isWritableCollection(projectID int64) bool {
-	return projectID > 0
-}
-
-// taskURL builds the href of a task inside the collection it was requested through.
-// Pseudo collections aggregate tasks from real projects, but WebDAV expects every
-// Depth: 1 child to live under the collection's own URI, so their hrefs stay on the
-// pseudo path rather than pointing at the task's real project.
+// WebDAV requires every Depth: 1 child to live under the collection's own URI.
 func taskURL(collectionProjectID int64, task *models.Task) string {
-	projectID := task.ProjectID
-	if isPseudoProject(collectionProjectID) {
-		projectID = collectionProjectID
-	}
-	return ProjectBasePath + "/" + strconv.FormatInt(projectID, 10) + `/` + task.UID + `.ics`
+	return ProjectBasePath + "/" + strconv.FormatInt(collectionProjectID, 10) + `/` + task.UID + `.ics`
 }
 
-// pseudoProjectTaskIDs resolves which tasks a pseudo collection currently contains.
-// Reads through a pseudo path can't compare project IDs, so membership here is what
-// keeps GHSA-48ch-p4gq-x46x closed for them.
-func pseudoProjectTaskIDs(s *xorm.Session, u *user2.User, projectID int64) (map[int64]bool, error) {
-	tc := models.TaskCollection{ProjectID: projectID}
-	iface, _, _, err := tc.ReadAll(s, u, "", 0, -1)
+// Read-only shares and pseudo collections are both the model's call, not the route's.
+func (vcls *VikunjaCaldavProjectStorage) canWriteCollection(s *xorm.Session) (bool, error) {
+	if vcls.project == nil {
+		return false, nil
+	}
+	return vcls.project.CanWrite(s, vcls.user)
+}
+
+// Pseudo collections have no project ID to compare against, so membership is what keeps
+// GHSA-48ch-p4gq-x46x closed for them.
+func (vcls *VikunjaCaldavProjectStorage) collectionContains(s *xorm.Session, taskID int64) (bool, error) {
+	tc := models.TaskCollection{
+		ProjectID: vcls.project.ID,
+		Filter:    "id = " + strconv.FormatInt(taskID, 10),
+	}
+	_, count, _, err := tc.ReadAll(s, vcls.user, "", 1, 1)
 	if err != nil {
-		return nil, err
+		// A stale href naming an unreadable saved filter is a miss: a 500 here would leak
+		// filter ids and abort the whole multiget REPORT.
+		if models.IsErrGenericForbidden(err) || models.IsErrSavedFilterDoesNotExist(err) {
+			return false, nil
+		}
+		return false, err
 	}
-	tasks, ok := iface.([]*models.Task)
-	if !ok {
-		return map[int64]bool{}, nil
-	}
-	ids := make(map[int64]bool, len(tasks))
-	for _, t := range tasks {
-		ids[t.ID] = true
-	}
-	return ids, nil
+	return count > 0, nil
 }
 
 // GetResource fetches a single resource
@@ -361,21 +343,27 @@ func (vcls *VikunjaCaldavProjectStorage) GetResource(rpath string) (*data.Resour
 		}
 		task := tasks[0]
 
-		// Reject reads where the URL project (set by TaskHandler in handler.go
-		// from the :project param) doesn't match the task's real project
-		// (GHSA-48ch-p4gq-x46x). A pseudo collection serves tasks from other
-		// projects by design, so it is checked by membership instead.
+		// The URL project must match the task's real project (GHSA-48ch-p4gq-x46x).
 		if vcls.project != nil && vcls.project.ID != 0 && task.ProjectID != vcls.project.ID {
-			inCollection := false
-			if isPseudoProject(vcls.project.ID) {
-				ids, err := pseudoProjectTaskIDs(s, vcls.user, vcls.project.ID)
+			if !models.IsPseudoProjectID(vcls.project.ID) {
+				_ = s.Rollback()
+				return nil, false, errs.ResourceNotFoundError
+			}
+
+			// tasks.uid has no unique index, so the first candidate may be a same-UID sibling.
+			task = nil
+			for _, candidate := range tasks {
+				inCollection, err := vcls.collectionContains(s, candidate.ID)
 				if err != nil {
 					_ = s.Rollback()
 					return nil, false, err
 				}
-				inCollection = ids[task.ID]
+				if inCollection {
+					task = candidate
+					break
+				}
 			}
-			if !inCollection {
+			if task == nil {
 				_ = s.Rollback()
 				return nil, false, errs.ResourceNotFoundError
 			}
@@ -419,10 +407,7 @@ func (vcls *VikunjaCaldavProjectStorage) GetShallowResource(rpath string) (*data
 // CreateResource creates a new resource
 func (vcls *VikunjaCaldavProjectStorage) CreateResource(rpath, content string) (*data.Resource, error) {
 
-	// Pseudo collections (favorites, saved filters) and the home-set root hold no
-	// tasks of their own, so writing to them is refused instead of failing deep in
-	// the permission check with a 500.
-	if vcls.project == nil || !isWritableCollection(vcls.project.ID) {
+	if vcls.project == nil {
 		return nil, errs.ForbiddenError
 	}
 
@@ -537,10 +522,16 @@ func applyDescriptionFromMarkdown(s *xorm.Session, vTask *models.Task, storedHTM
 // UpdateResource updates a resource
 func (vcls *VikunjaCaldavProjectStorage) UpdateResource(rpath, content string) (*data.Resource, error) {
 
-	// Pseudo collections (favorites, saved filters) and the home-set root hold no
-	// tasks of their own, so writing to them is refused instead of failing deep in
-	// the permission check with a 500.
-	if vcls.project == nil || !isWritableCollection(vcls.project.ID) {
+	s := db.NewSession()
+	defer s.Close()
+
+	canWrite, err := vcls.canWriteCollection(s)
+	if err != nil {
+		_ = s.Rollback()
+		return nil, err
+	}
+	if !canWrite {
+		_ = s.Rollback()
 		return nil, errs.ForbiddenError
 	}
 
@@ -548,6 +539,7 @@ func (vcls *VikunjaCaldavProjectStorage) UpdateResource(rpath, content string) (
 	if err != nil {
 		log.Errorf("[CALDAV] Failed to parse VTODO in UpdateResource: %v", err)
 		log.Debugf("[CALDAV] VTODO content that failed to parse: %s", content)
+		_ = s.Rollback()
 		return nil, err
 	}
 
@@ -556,9 +548,6 @@ func (vcls *VikunjaCaldavProjectStorage) UpdateResource(rpath, content string) (
 
 	// Explicitly set the ProjectID in case the task now belongs to a different project:
 	vTask.ProjectID = vcls.project.ID
-
-	s := db.NewSession()
-	defer s.Close()
 
 	// Check the permissions
 	canUpdate, err := vTask.CanUpdate(s, vcls.user)
@@ -702,45 +691,51 @@ func (vcls *VikunjaCaldavProjectStorage) UpdateResource(rpath, content string) (
 
 // DeleteResource deletes a resource
 func (vcls *VikunjaCaldavProjectStorage) DeleteResource(_ string) error {
-	// Pseudo collections (favorites, saved filters) and the home-set root hold no
-	// tasks of their own, so writing to them is refused instead of failing deep in
-	// the permission check with a 500.
-	if vcls.project != nil && !isWritableCollection(vcls.project.ID) {
+	s := db.NewSession()
+	defer s.Close()
+
+	canWrite, err := vcls.canWriteCollection(s)
+	if err != nil {
+		_ = s.Rollback()
+		return err
+	}
+	if !canWrite {
+		_ = s.Rollback()
 		return errs.ForbiddenError
 	}
 
-	if vcls.task != nil {
-		s := db.NewSession()
-		defer s.Close()
-
-		// Check the permissions
-		canDelete, err := vcls.task.CanDelete(s, vcls.user)
-		if err != nil {
-			_ = s.Rollback()
-			events.CleanupPending(s)
-			return err
-		}
-		if !canDelete {
-			events.CleanupPending(s)
-			return errs.ForbiddenError
-		}
-
-		// Delete it
-		err = vcls.task.Delete(s, vcls.user)
-		if err != nil {
-			_ = s.Rollback()
-			events.CleanupPending(s)
-			return err
-		}
-
-		err = s.Commit()
-		if err != nil {
-			events.CleanupPending(s)
-			return err
-		}
-
-		events.DispatchPending(context.Background(), s)
+	if vcls.task == nil {
+		_ = s.Rollback()
+		return nil
 	}
+
+	// Check the permissions
+	canDelete, err := vcls.task.CanDelete(s, vcls.user)
+	if err != nil {
+		_ = s.Rollback()
+		events.CleanupPending(s)
+		return err
+	}
+	if !canDelete {
+		events.CleanupPending(s)
+		return errs.ForbiddenError
+	}
+
+	// Delete it
+	err = vcls.task.Delete(s, vcls.user)
+	if err != nil {
+		_ = s.Rollback()
+		events.CleanupPending(s)
+		return err
+	}
+
+	err = s.Commit()
+	if err != nil {
+		events.CleanupPending(s)
+		return err
+	}
+
+	events.DispatchPending(context.Background(), s)
 
 	return nil
 }
