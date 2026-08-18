@@ -202,7 +202,7 @@ import {TaskList} from '@tiptap/extension-list'
 import {TaskItemWithId} from './taskItemWithId'
 import {ListKeymapWithJoin} from './listKeymapWithJoin'
 import {BlockquoteWithCommentId} from './blockquoteWithCommentId'
-import {TaskLink} from './taskLink'
+import {TaskLink, LINK_HTML_ATTRIBUTES} from './taskLink'
 import {taskLinkCurrentProjectIdKey} from './taskLinkContext'
 import HardBreak from '@tiptap/extension-hard-break'
 
@@ -236,7 +236,7 @@ const props = withDefaults(defineProps<{
 	editShortcut?: string,
 	enableDiscardShortcut?: boolean,
 	enableMentions?: boolean,
-	mentionProjectId?: number,
+	projectId?: number,
 	storageKey?: string,
 }>(), {
 	uploadCallback: undefined,
@@ -247,13 +247,13 @@ const props = withDefaults(defineProps<{
 	editShortcut: '',
 	enableDiscardShortcut: false,
 	enableMentions: false,
-	mentionProjectId: 0,
+	projectId: 0,
 	storageKey: '',
 })
 
 const emit = defineEmits(['save'])
 
-provide(taskLinkCurrentProjectIdKey, computed(() => props.mentionProjectId || undefined))
+provide(taskLinkCurrentProjectIdKey, computed(() => props.projectId || undefined))
 
 const modelValue = defineModel<string>({ default: '' })
 
@@ -502,6 +502,7 @@ const extensions : Extensions = [
 			'i',
 		)).test(href),
 		protocols: additionalLinkProtocols,
+		HTMLAttributes: LINK_HTML_ATTRIBUTES,
 	}),
 	TaskLink,
 	Table.configure({
@@ -571,13 +572,13 @@ const extensions : Extensions = [
 ]
 
 // Add mention extension if enabled
-if (props.enableMentions && props.mentionProjectId > 0) {
+if (props.enableMentions && props.projectId > 0) {
 	extensions.push(
 		Mention.configure({
 			HTMLAttributes: {
 				class: 'mention',
 			},
-			suggestion: mentionSuggestionSetup(props.mentionProjectId),
+			suggestion: mentionSuggestionSetup(props.projectId),
 		}).extend({
 
 			parseHTML() {

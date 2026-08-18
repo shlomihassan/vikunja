@@ -8,6 +8,9 @@ import TaskLinkView from './TaskLinkView.vue'
 
 const PLAIN_ANCHOR_ATTRIBUTES = ['href', 'target', 'rel']
 
+// Matches the Link mark's default HTMLAttributes (see NonInclusiveLink.configure in TipTap.vue).
+export const LINK_HTML_ATTRIBUTES = {target: '_blank', rel: 'noopener noreferrer nofollow'}
+
 // In-memory only: a plain <a href> whose text equals its same-origin /tasks/:id href
 // is upgraded on parse and serialized back to the same anchor, so stored HTML stays plain.
 export const TaskLink = Node.create({
@@ -98,7 +101,7 @@ export const TaskLink = Node.create({
 						}
 						return this.editor.commands.insertContent({
 							type: this.name,
-							attrs: {href: text, target: '_blank', rel: 'noopener noreferrer nofollow'},
+							attrs: {href: text, ...LINK_HTML_ATTRIBUTES},
 						})
 					},
 				},
