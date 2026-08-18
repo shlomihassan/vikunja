@@ -17,11 +17,7 @@
 package apiv2
 
 import (
-	"context"
-	"net/http"
-
 	"code.vikunja.io/api/pkg/modules/migration"
-	migrationHandler "code.vikunja.io/api/pkg/modules/migration/handler"
 	"code.vikunja.io/api/pkg/modules/migration/planka"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -50,22 +46,8 @@ func registerCredentialsMigrator(api huma.API, factory func() migration.Migrator
 	name := factory().Name()
 	tags := []string{"migration"}
 
-	// The migration itself runs asynchronously, so the listener needs to know the migrator as well.
-	migrationHandler.RegisterMigratorForEvents(factory)
-
 	registerMigrationStatus(api, name, tags, factory)
-
-	Register(api, huma.Operation{
-		OperationID: "migration-" + name + "-migrate",
-		Summary:     "Migrate from " + name,
-		Description: "Starts a migration of the authenticated user's data from the given instance into Vikunja. The credentials are verified synchronously and rejected with 400 if the instance refuses them; the migration itself runs asynchronously. Refuses with 412 if a migration for this service is already running.",
-		Method:      http.MethodPost,
-		Path:        "/migration/" + name + "/migrate",
-		// POST kicks off a job rather than creating a REST resource, so it
-		// returns 200 with a confirmation, not the wrapper's 201.
-		DefaultStatus: http.StatusOK,
-		Tags:          tags,
-	}, func(ctx context.Context, in *struct{ Body migrationCredentialsBody }) (*migrationStartedBody, error) {
-		return migrationMigrate(ctx, factory, in.Body)
-	})
+	registerMigrationMigrate[migrationCredentialsBody](api, name, tags,
+		"Starts a migration of the authenticated user's data from the given instance into Vikunja. The credentials are verified synchronously and rejected with 400 if the instance refuses them; the migration itself runs asynchronously. Refuses with 412 if a migration for this service is already running.",
+		factory)
 }

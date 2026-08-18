@@ -28,7 +28,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
-// migrationStatusBody is the response for the migration status endpoint.
 type migrationStatusBody struct {
 	Body *migration.Status
 }
@@ -100,4 +99,24 @@ func migrationMigrate(ctx context.Context, factory func() migration.Migrator, bo
 	out := &migrationStartedBody{}
 	out.Body.Message = "Migration was started successfully."
 	return out, nil
+}
+
+// registerMigrationMigrate registers the migrate operation with B as its request body and makes the
+// async event listener aware of the migrator.
+func registerMigrationMigrate[B any](api huma.API, name string, tags []string, description string, factory func() migration.Migrator) {
+	migrationHandler.RegisterMigratorForEvents(factory)
+
+	Register(api, huma.Operation{
+		OperationID: "migration-" + name + "-migrate",
+		Summary:     "Migrate from " + name,
+		Description: description,
+		Method:      http.MethodPost,
+		Path:        "/migration/" + name + "/migrate",
+		// POST kicks off a job rather than creating a REST resource, so it
+		// returns 200 with a confirmation, not the wrapper's 201.
+		DefaultStatus: http.StatusOK,
+		Tags:          tags,
+	}, func(ctx context.Context, in *struct{ Body B }) (*migrationStartedBody, error) {
+		return migrationMigrate(ctx, factory, in.Body)
+	})
 }

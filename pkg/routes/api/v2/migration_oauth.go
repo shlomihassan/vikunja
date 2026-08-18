@@ -66,9 +66,6 @@ func registerOAuthMigrator(api huma.API, enabled bool, factory func() migration.
 	name := factory().Name()
 	tags := []string{"migration"}
 
-	// The migration itself runs asynchronously, so the listener needs to know the migrator as well.
-	migrationHandler.RegisterMigratorForEvents(factory)
-
 	Register(api, huma.Operation{
 		OperationID: "migration-" + name + "-auth",
 		Summary:     "Get the auth url for " + name,
@@ -81,18 +78,7 @@ func registerOAuthMigrator(api huma.API, enabled bool, factory func() migration.
 	})
 
 	registerMigrationStatus(api, name, tags, factory)
-
-	Register(api, huma.Operation{
-		OperationID: "migration-" + name + "-migrate",
-		Summary:     "Migrate from " + name,
-		Description: "Starts a migration of the authenticated user's data from this service into Vikunja. The migration runs asynchronously; this returns once it has been queued. Refuses with 412 if a migration for this service is already running.",
-		Method:      http.MethodPost,
-		Path:        "/migration/" + name + "/migrate",
-		// POST kicks off a job rather than creating a REST resource, so it
-		// returns 200 with a confirmation, not the wrapper's 201.
-		DefaultStatus: http.StatusOK,
-		Tags:          tags,
-	}, func(ctx context.Context, in *struct{ Body migrationMigrateBody }) (*migrationStartedBody, error) {
-		return migrationMigrate(ctx, factory, in.Body)
-	})
+	registerMigrationMigrate[migrationMigrateBody](api, name, tags,
+		"Starts a migration of the authenticated user's data from this service into Vikunja. The migration runs asynchronously; this returns once it has been queued. Refuses with 412 if a migration for this service is already running.",
+		factory)
 }
