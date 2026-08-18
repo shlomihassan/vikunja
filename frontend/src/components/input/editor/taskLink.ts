@@ -1,6 +1,9 @@
 import {Node, mergeAttributes} from '@tiptap/core'
+import {VueNodeViewRenderer} from '@tiptap/vue-3'
 
 import {parseTaskIdFromUrl} from '@/helpers/parseTaskIdFromUrl'
+
+import TaskLinkView from './TaskLinkView.vue'
 
 /**
  * Inline node for links to tasks on this Vikunja instance.
@@ -64,5 +67,9 @@ export const TaskLink = Node.create({
 
 	renderText({node}) {
 		return node.attrs.href
+	},
+
+	addNodeView() {
+		return VueNodeViewRenderer(TaskLinkView)
 	},
 })
