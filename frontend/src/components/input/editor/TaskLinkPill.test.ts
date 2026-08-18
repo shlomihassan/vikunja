@@ -1,10 +1,21 @@
 import {describe, it, expect, beforeEach, vi} from 'vitest'
+import {createPinia, setActivePinia} from 'pinia'
 import {ref} from 'vue'
 import {mount, flushPromises} from '@vue/test-utils'
 
 const fetchTaskForLink = vi.fn()
-vi.mock('./taskLinkCache', () => ({
-	fetchTaskForLink: (id: number) => fetchTaskForLink(id),
+vi.mock('@/helpers/taskLinkCache', async () => {
+	const vue = await import('vue')
+	return {
+		fetchTaskForLink: (id: number) => fetchTaskForLink(id),
+		taskLinkCacheVersion: vue.ref(0),
+	}
+})
+
+vi.mock('@/services/task', () => ({
+	default: class {
+		get = vi.fn()
+	},
 }))
 
 const baseStore = {currentProject: null as {id: number} | null}
@@ -21,6 +32,7 @@ vi.mock('@/helpers/getProjectTitle', () => ({
 	getProjectTitle: (project: {title: string}) => project.title,
 }))
 
+import {taskLinkCacheVersion} from '@/helpers/taskLinkCache'
 import TaskLinkPill from './TaskLinkPill.vue'
 import {taskLinkCurrentProjectIdKey} from './taskLinkContext'
 
@@ -59,6 +71,7 @@ async function mountPill(props: Partial<{href: string}> = {}, provide: Record<sy
 
 describe('TaskLinkPill', () => {
 	beforeEach(() => {
+		setActivePinia(createPinia())
 		baseStore.currentProject = null
 		projectStore.projects = {}
 		fetchTaskForLink.mockReset()
@@ -139,7 +152,7 @@ describe('TaskLinkPill', () => {
 		const wrapper = await mountPill({href: 'https://example.com/'})
 
 		expect(wrapper.find('a').exists()).toBe(false)
-		expect(wrapper.find('.task-link-pill--invalid').text()).toBe('https://example.com/')
+		expect(wrapper.find('span').text()).toBe('https://example.com/')
 		expect(fetchTaskForLink).not.toHaveBeenCalled()
 	})
 
@@ -159,5 +172,18 @@ describe('TaskLinkPill', () => {
 		await wrapper.find('a.task-link-pill--task').trigger('click', {ctrlKey: true})
 
 		expect(wrapper.emitted('open')).toBeUndefined()
+	})
+
+	it('refetches when the cache is invalidated', async () => {
+		fetchTaskForLink.mockResolvedValue(makeTask())
+		const wrapper = await mountPill()
+
+		fetchTaskForLink.mockClear()
+		fetchTaskForLink.mockResolvedValue(makeTask({title: 'Renamed'}))
+		taskLinkCacheVersion.value++
+		await flushPromises()
+
+		expect(fetchTaskForLink).toHaveBeenCalledWith(5)
+		expect(wrapper.find('.task-link-pill__title').text()).toBe('Renamed')
 	})
 })

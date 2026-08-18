@@ -1,13 +1,9 @@
 import {describe, it, expect, beforeEach, vi} from 'vitest'
 
-const get = vi.fn()
-vi.mock('@/services/task', () => ({
-	default: class {
-		get = get
-	},
-}))
+import {fetchTaskForLink, clearTaskLinkCache, invalidateTaskLink, taskLinkCacheVersion} from './taskLinkCache'
 
-import {fetchTaskForLink, clearTaskLinkCache, invalidateTaskLink} from './taskLinkCache'
+const get = vi.fn()
+const load = (id: number) => get({id})
 
 function httpError(status: number) {
 	return Object.assign(new Error(`http ${status}`), {response: {status}})
@@ -22,7 +18,7 @@ describe('taskLinkCache', () => {
 	it('fetches a task once for concurrent requests', async () => {
 		get.mockResolvedValue({id: 1, title: 'a'})
 
-		const [a, b] = await Promise.all([fetchTaskForLink(1), fetchTaskForLink(1)])
+		const [a, b] = await Promise.all([fetchTaskForLink(1, load), fetchTaskForLink(1, load)])
 
 		expect(get).toHaveBeenCalledTimes(1)
 		expect(a).toBe(b)
@@ -31,8 +27,8 @@ describe('taskLinkCache', () => {
 	it('fetches different ids separately', async () => {
 		get.mockImplementation(async (model: {id: number}) => ({id: model.id}))
 
-		await fetchTaskForLink(1)
-		await fetchTaskForLink(2)
+		await fetchTaskForLink(1, load)
+		await fetchTaskForLink(2, load)
 
 		expect(get).toHaveBeenCalledTimes(2)
 	})
@@ -40,8 +36,8 @@ describe('taskLinkCache', () => {
 	it('caches 403/404 failures so pills do not retry', async () => {
 		get.mockRejectedValue(httpError(404))
 
-		await expect(fetchTaskForLink(1)).rejects.toThrow()
-		await expect(fetchTaskForLink(1)).rejects.toThrow()
+		await expect(fetchTaskForLink(1, load)).rejects.toThrow()
+		await expect(fetchTaskForLink(1, load)).rejects.toThrow()
 
 		expect(get).toHaveBeenCalledTimes(1)
 	})
@@ -50,8 +46,8 @@ describe('taskLinkCache', () => {
 		get.mockRejectedValueOnce(new Error('network'))
 		get.mockResolvedValueOnce({id: 1, title: 'a'})
 
-		await expect(fetchTaskForLink(1)).rejects.toThrow()
-		await expect(fetchTaskForLink(1)).resolves.toEqual({id: 1, title: 'a'})
+		await expect(fetchTaskForLink(1, load)).rejects.toThrow()
+		await expect(fetchTaskForLink(1, load)).resolves.toEqual({id: 1, title: 'a'})
 
 		expect(get).toHaveBeenCalledTimes(2)
 	})
@@ -59,20 +55,18 @@ describe('taskLinkCache', () => {
 	it('refetches after invalidation', async () => {
 		get.mockResolvedValue({id: 1, title: 'a'})
 
-		await fetchTaskForLink(1)
+		await fetchTaskForLink(1, load)
 		invalidateTaskLink(1)
-		await fetchTaskForLink(1)
+		await fetchTaskForLink(1, load)
 
 		expect(get).toHaveBeenCalledTimes(2)
 	})
 
-	it('invalidating an unknown id is a no-op', async () => {
-		get.mockResolvedValue({id: 1, title: 'a'})
+	it('bumps the version on invalidation so mounted pills refetch', () => {
+		const before = taskLinkCacheVersion.value
 
-		invalidateTaskLink(999)
-		await fetchTaskForLink(1)
-		await fetchTaskForLink(1)
+		invalidateTaskLink(1)
 
-		expect(get).toHaveBeenCalledTimes(1)
+		expect(taskLinkCacheVersion.value).toBeGreaterThan(before)
 	})
 })

@@ -7,7 +7,6 @@ import TaskAssigneeService from '@/services/taskAssignee'
 import LabelTaskService from '@/services/labelTask'
 import TaskDuplicateService from '@/services/taskDuplicateService'
 import TaskDuplicateModel from '@/models/taskDuplicateModel'
-import {invalidateTaskLink} from '@/components/input/editor/taskLinkCache'
 
 import {cleanupItemText, parseTaskText, PREFIXES} from '@/modules/quickAddMagic'
 
@@ -191,7 +190,6 @@ export const useTaskStore = defineStore('task', () => {
 			const updatedTask = await taskService.update(task)
 			kanbanStore.ensureTaskIsInCorrectBucket(updatedTask)
 			lastUpdatedTask.value = updatedTask
-			invalidateTaskLink(updatedTask.id)
 			return updatedTask
 		} finally {
 			cancel()
@@ -202,7 +200,6 @@ export const useTaskStore = defineStore('task', () => {
 		const taskService = new TaskService()
 		const response = await taskService.delete(task)
 		kanbanStore.removeTaskInBucket(task)
-		invalidateTaskLink(task.id)
 		return response
 	}
 
