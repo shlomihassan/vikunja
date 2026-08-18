@@ -49,7 +49,7 @@ type client struct {
 	apiKey  string
 	jwt     string
 	// ownsJWT: the session was created by us via password login and must be deleted on logout.
-	ownsJWT bool
+	ownsJWT       bool
 	currentUserID string
 }
 
