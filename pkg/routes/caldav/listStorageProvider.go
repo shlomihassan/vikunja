@@ -18,6 +18,7 @@ package caldav
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -220,6 +221,27 @@ func (vcls *VikunjaCaldavProjectStorage) GetResourcesByList(rpaths []string) (re
 		return
 	}
 
+	// One membership query for the whole request: a multiget REPORT can name thousands
+	// of hrefs and TaskCollection.ReadAll is expensive.
+	var candidates []int64
+	for _, t := range tasks {
+		urlProjectID, ok := uidURLProjects[t.UID]
+		if !ok || urlProjectID == t.ProjectID {
+			continue
+		}
+		if !models.IsPseudoProjectID(urlProjectID) || vcls.project == nil || urlProjectID != vcls.project.ID {
+			continue
+		}
+		candidates = append(candidates, t.ID)
+	}
+
+	members, err := vcls.collectionContainsAll(s, candidates)
+	if err != nil {
+		_ = s.Rollback()
+		return nil, err
+	}
+
+	emitted := make(map[string]bool, len(tasks))
 	for _, t := range tasks {
 		urlProjectID, ok := uidURLProjects[t.UID]
 		if !ok {
@@ -230,15 +252,16 @@ func (vcls *VikunjaCaldavProjectStorage) GetResourcesByList(rpaths []string) (re
 			if !models.IsPseudoProjectID(urlProjectID) || vcls.project == nil || urlProjectID != vcls.project.ID {
 				continue
 			}
-			inCollection, cerr := vcls.collectionContains(s, t.ID)
-			if cerr != nil {
-				_ = s.Rollback()
-				return nil, cerr
-			}
-			if !inCollection {
+			if !members[t.ID] {
 				continue
 			}
 		}
+		// tasks.uid has no unique index, so two same-UID tasks would map to one href.
+		href := taskURL(urlProjectID, t)
+		if emitted[href] {
+			continue
+		}
+		emitted[href] = true
 		rr := VikunjaProjectResourceAdapter{
 			task: t,
 		}
@@ -299,23 +322,52 @@ func (vcls *VikunjaCaldavProjectStorage) canWriteCollection(s *xorm.Session) (bo
 	return vcls.project.CanWrite(s, vcls.user)
 }
 
-// Pseudo collections have no project ID to compare against, so membership is what keeps
-// GHSA-48ch-p4gq-x46x closed for them.
-func (vcls *VikunjaCaldavProjectStorage) collectionContains(s *xorm.Session, taskID int64) (bool, error) {
+// Callers must have access-gated the candidates first (via models.GetTasksByUIDs): the
+// favorites arm of TaskCollection.ReadAll is not project-scoped, so membership alone
+// does not prove the user may still read the task.
+func (vcls *VikunjaCaldavProjectStorage) collectionContainsAll(s *xorm.Session, taskIDs []int64) (map[int64]bool, error) {
+	members := make(map[int64]bool, len(taskIDs))
+	if len(taskIDs) == 0 {
+		return members, nil
+	}
+
+	ids := make([]string, 0, len(taskIDs))
+	for _, id := range taskIDs {
+		ids = append(ids, strconv.FormatInt(id, 10))
+	}
+
 	tc := models.TaskCollection{
 		ProjectID: vcls.project.ID,
-		Filter:    "id = " + strconv.FormatInt(taskID, 10),
+		Filter:    "id in " + strings.Join(ids, ","),
 	}
-	_, count, _, err := tc.ReadAll(s, vcls.user, "", 1, 1)
+	// page -1 disables paging - the filter already bounds the result to the candidates.
+	result, _, _, err := tc.ReadAll(s, vcls.user, "", -1, 0)
 	if err != nil {
 		// A stale href naming an unreadable saved filter is a miss: a 500 here would leak
 		// filter ids and abort the whole multiget REPORT.
 		if models.IsErrGenericForbidden(err) || models.IsErrSavedFilterDoesNotExist(err) {
-			return false, nil
+			return members, nil
 		}
+		return nil, err
+	}
+
+	tasks, ok := result.([]*models.Task)
+	if !ok {
+		return nil, fmt.Errorf("unexpected task collection result type %T", result)
+	}
+	for _, t := range tasks {
+		members[t.ID] = true
+	}
+
+	return members, nil
+}
+
+func (vcls *VikunjaCaldavProjectStorage) collectionContains(s *xorm.Session, taskID int64) (bool, error) {
+	members, err := vcls.collectionContainsAll(s, []int64{taskID})
+	if err != nil {
 		return false, err
 	}
-	return count > 0, nil
+	return members[taskID], nil
 }
 
 // GetResource fetches a single resource
