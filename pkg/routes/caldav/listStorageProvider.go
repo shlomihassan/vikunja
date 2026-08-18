@@ -272,6 +272,14 @@ func (vcls *VikunjaCaldavProjectStorage) GetResourcesByFilters(rpath string, _ *
 	// return vcls.GetResources(rpath, false)
 }
 
+// isWritableCollection reports whether tasks can be created in or moved to a
+// collection. Only real projects can: the home-set root (0) holds no tasks and the
+// pseudo collections favorites (-1) and saved filters (<= -2) merely aggregate tasks
+// that live elsewhere.
+func isWritableCollection(projectID int64) bool {
+	return projectID > 0
+}
+
 func getTaskURL(task *models.Task) string {
 	return ProjectBasePath + "/" + strconv.FormatInt(task.ProjectID, 10) + `/` + task.UID + `.ics`
 }
@@ -341,6 +349,13 @@ func (vcls *VikunjaCaldavProjectStorage) GetShallowResource(rpath string) (*data
 
 // CreateResource creates a new resource
 func (vcls *VikunjaCaldavProjectStorage) CreateResource(rpath, content string) (*data.Resource, error) {
+
+	// Pseudo collections (favorites, saved filters) and the home-set root hold no
+	// tasks of their own, so writing to them is refused instead of failing deep in
+	// the permission check with a 500.
+	if vcls.project == nil || !isWritableCollection(vcls.project.ID) {
+		return nil, errs.ForbiddenError
+	}
 
 	s := db.NewSession()
 	defer s.Close()
@@ -452,6 +467,13 @@ func applyDescriptionFromMarkdown(s *xorm.Session, vTask *models.Task, storedHTM
 
 // UpdateResource updates a resource
 func (vcls *VikunjaCaldavProjectStorage) UpdateResource(rpath, content string) (*data.Resource, error) {
+
+	// Pseudo collections (favorites, saved filters) and the home-set root hold no
+	// tasks of their own, so writing to them is refused instead of failing deep in
+	// the permission check with a 500.
+	if vcls.project == nil || !isWritableCollection(vcls.project.ID) {
+		return nil, errs.ForbiddenError
+	}
 
 	vTask, props, err := caldav.ParseTaskFromVTODO(content)
 	if err != nil {
@@ -611,6 +633,13 @@ func (vcls *VikunjaCaldavProjectStorage) UpdateResource(rpath, content string) (
 
 // DeleteResource deletes a resource
 func (vcls *VikunjaCaldavProjectStorage) DeleteResource(_ string) error {
+	// Pseudo collections (favorites, saved filters) and the home-set root hold no
+	// tasks of their own, so writing to them is refused instead of failing deep in
+	// the permission check with a 500.
+	if vcls.project != nil && !isWritableCollection(vcls.project.ID) {
+		return errs.ForbiddenError
+	}
+
 	if vcls.task != nil {
 		s := db.NewSession()
 		defer s.Close()
