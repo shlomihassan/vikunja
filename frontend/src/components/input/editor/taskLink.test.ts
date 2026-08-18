@@ -83,6 +83,26 @@ describe('TaskLink extension', () => {
 		editor.destroy()
 	})
 
+	it('leaves a task url anchor containing child markup as a plain link', () => {
+		const html = `<p><a target="_blank" rel="noopener noreferrer nofollow" href="${TASK_URL}"><u>${TASK_URL}</u></a></p>`
+		const editor = createEditor(html)
+
+		expect(findTaskLinks(editor)).toHaveLength(0)
+		expect(editor.getHTML()).toBe(html)
+
+		editor.destroy()
+	})
+
+	it('leaves a task url anchor with extra attributes as a plain link', () => {
+		const html = `<p><a target="_blank" rel="noopener noreferrer nofollow" href="${TASK_URL}" title="x">${TASK_URL}</a></p>`
+		const editor = createEditor(html)
+
+		expect(findTaskLinks(editor)).toHaveLength(0)
+		expect(editor.getHTML()).toBe(html)
+
+		editor.destroy()
+	})
+
 	it('creates one node per link, even for the same task', () => {
 		const editor = createEditor(
 			`<p><a href="${TASK_URL}">${TASK_URL}</a> and <a href="${TASK_URL}">${TASK_URL}</a></p>`,
@@ -122,7 +142,7 @@ describe('TaskLink paste handling', () => {
 		editor.view.pasteText(TASK_URL)
 
 		expect(countTaskLinks(editor)).toBe(1)
-		expect(editor.getHTML()).toBe(`<p><a href="${TASK_URL}">${TASK_URL}</a></p>`)
+		expect(editor.getHTML()).toBe(`<p><a target="_blank" rel="noopener noreferrer nofollow" href="${TASK_URL}">${TASK_URL}</a></p>`)
 
 		editor.destroy()
 	})
@@ -134,7 +154,7 @@ describe('TaskLink paste handling', () => {
 		editor.view.pasteText(`see ${TASK_URL} please`)
 
 		expect(countTaskLinks(editor)).toBe(0)
-		expect(editor.getText()).toContain(`see ${TASK_URL} please`)
+		expect(editor.getText()).toBe(`see ${TASK_URL} please`)
 
 		editor.destroy()
 	})
@@ -146,7 +166,7 @@ describe('TaskLink paste handling', () => {
 		editor.view.pasteText(TASK_URL)
 
 		expect(countTaskLinks(editor)).toBe(0)
-		expect(editor.getHTML()).toContain(`<code>${TASK_URL}</code>`)
+		expect(editor.getHTML()).toBe(`<pre><code>${TASK_URL}</code></pre><p></p>`)
 
 		editor.destroy()
 	})
@@ -158,7 +178,7 @@ describe('TaskLink paste handling', () => {
 		editor.view.pasteText(TASK_URL)
 
 		expect(countTaskLinks(editor)).toBe(0)
-		expect(editor.getHTML()).toContain(`href="${TASK_URL}"`)
+		expect(editor.getHTML()).toBe(`<p><a target="_blank" rel="noopener noreferrer nofollow" href="${TASK_URL}">hello</a></p>`)
 		expect(editor.getText()).toBe('hello')
 
 		editor.destroy()

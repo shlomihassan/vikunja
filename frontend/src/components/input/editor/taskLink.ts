@@ -1,10 +1,12 @@
-import {Node, mergeAttributes} from '@tiptap/core'
+import {Node} from '@tiptap/core'
 import {Plugin, PluginKey} from '@tiptap/pm/state'
 import {VueNodeViewRenderer} from '@tiptap/vue-3'
 
 import {parseTaskIdFromUrl} from '@/helpers/parseTaskIdFromUrl'
 
 import TaskLinkView from './TaskLinkView.vue'
+
+const PLAIN_ANCHOR_ATTRIBUTES = ['href', 'target', 'rel']
 
 /**
  * Inline node for links to tasks on this Vikunja instance.
@@ -16,6 +18,11 @@ import TaskLinkView from './TaskLinkView.vue'
  */
 export const TaskLink = Node.create({
 	name: 'taskLink',
+
+	// Plugins run in reverse declaration order, so this has to outrank TipTap.vue's
+	// markdown paste handler, which would run a pasted url through marked instead.
+	// Stays below the Link mark (1000) so pasting over a selection still links it.
+	priority: 200,
 
 	group: 'inline',
 	inline: true,
@@ -52,6 +59,13 @@ export const TaskLink = Node.create({
 					if (element.textContent?.trim() !== href) {
 						return false
 					}
+					// Child markup and extra attributes would be dropped on re-render.
+					if (element.children.length > 0) {
+						return false
+					}
+					if (Array.from(element.attributes).some(attribute => !PLAIN_ANCHOR_ATTRIBUTES.includes(attribute.name))) {
+						return false
+					}
 					return {
 						target: element.getAttribute('target'),
 						rel: element.getAttribute('rel'),
@@ -63,7 +77,7 @@ export const TaskLink = Node.create({
 	},
 
 	renderHTML({node, HTMLAttributes}) {
-		return ['a', mergeAttributes(HTMLAttributes), node.attrs.href]
+		return ['a', HTMLAttributes, node.attrs.href]
 	},
 
 	renderText({node}) {
@@ -79,9 +93,6 @@ export const TaskLink = Node.create({
 			new Plugin({
 				key: new PluginKey('taskLinkPaste'),
 				props: {
-					// Pasting a bare task url becomes a pill immediately instead of
-					// waiting for the next parse. Runs before the markdown paste handler,
-					// which would otherwise route the url (it contains `-`/`#`) through marked.
 					handlePaste: (view, _event, slice) => {
 						const {selection} = view.state
 						if (!selection.empty || selection.$from.parent.type.spec.code) {
@@ -93,7 +104,7 @@ export const TaskLink = Node.create({
 						}
 						return this.editor.commands.insertContent({
 							type: this.name,
-							attrs: {href: text},
+							attrs: {href: text, target: '_blank', rel: 'noopener noreferrer nofollow'},
 						})
 					},
 				},
