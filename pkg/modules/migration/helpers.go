@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"strings"
 
+	"code.vikunja.io/api/pkg/files"
 	"code.vikunja.io/api/pkg/log"
 	"code.vikunja.io/api/pkg/utils"
 )
@@ -36,6 +37,43 @@ func DownloadFile(url string) (buf *bytes.Buffer, err error) {
 
 // DownloadFileWithHeaders downloads a file and allows you to pass in headers
 func DownloadFileWithHeaders(url string, headers http.Header) (buf *bytes.Buffer, err error) {
+	resp, err := getFile(url, headers)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	buf = &bytes.Buffer{}
+	_, err = buf.ReadFrom(resp.Body)
+
+	return
+}
+
+// DownloadFileWithHeadersLimited downloads a file, failing on a non-200 status or when the content
+// is larger than maxBytes.
+func DownloadFileWithHeadersLimited(url string, headers http.Header, maxBytes int64) (*bytes.Buffer, error) {
+	resp, err := getFile(url, headers)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("got status %d when downloading %s", resp.StatusCode, url)
+	}
+
+	buf := &bytes.Buffer{}
+	read, err := io.Copy(buf, io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if read > maxBytes {
+		return nil, files.ErrFileIsTooLarge{Size: uint64(read)} //nolint:gosec // read is never negative
+	}
+
+	return buf, nil
+}
+
+func getFile(url string, headers http.Header) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -48,15 +86,7 @@ func DownloadFileWithHeaders(url string, headers http.Header) (buf *bytes.Buffer
 	}
 
 	hc := utils.NewSSRFSafeHTTPClient()
-	resp, err := hc.Do(req) //nolint:gosec // SSRF protection is handled by the SSRF-safe client
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	buf = &bytes.Buffer{}
-	_, err = buf.ReadFrom(resp.Body)
-
-	return
+	return hc.Do(req) //nolint:bodyclose,gosec // Caller closes the body, SSRF protection is handled by the SSRF-safe client
 }
 
 // DoPost makes a form encoded post request
