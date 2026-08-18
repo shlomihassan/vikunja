@@ -314,12 +314,21 @@ func taskURL(collectionProjectID int64, task *models.Task) string {
 	return ProjectBasePath + "/" + strconv.FormatInt(collectionProjectID, 10) + `/` + task.UID + `.ics`
 }
 
+// Project.CanWrite reports archival through its error return; caldav-go has no case for
+// that error and would answer 500, so collapse it into a plain denial.
+func denyArchived(can bool, err error) (bool, error) {
+	if models.IsErrProjectIsArchived(err) {
+		return false, nil
+	}
+	return can, err
+}
+
 // Read-only shares and pseudo collections are both the model's call, not the route's.
 func (vcls *VikunjaCaldavProjectStorage) canWriteCollection(s *xorm.Session) (bool, error) {
 	if vcls.project == nil {
 		return false, nil
 	}
-	return vcls.project.CanWrite(s, vcls.user)
+	return denyArchived(vcls.project.CanWrite(s, vcls.user))
 }
 
 // Callers must have access-gated the candidates first (via models.GetTasksByUIDs): the
@@ -476,7 +485,7 @@ func (vcls *VikunjaCaldavProjectStorage) CreateResource(rpath, content string) (
 	vTask.ProjectID = vcls.project.ID
 
 	// Check the permissions
-	canCreate, err := vTask.CanCreate(s, vcls.user)
+	canCreate, err := denyArchived(vTask.CanCreate(s, vcls.user))
 	if err != nil {
 		log.Errorf("[CALDAV] Permission check failed in CreateResource for user %s, project %d: %v", vcls.user.Username, vcls.project.ID, err)
 		return nil, err

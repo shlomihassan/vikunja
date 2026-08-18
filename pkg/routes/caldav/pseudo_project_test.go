@@ -285,3 +285,81 @@ func TestGetResourcesByList_PseudoCollection(t *testing.T) {
 		assert.Empty(t, resources)
 	})
 }
+
+// Project 21 in the fixtures is not archived itself, but its parent 22 is.
+const inheritedArchivedProjectID = 21
+
+func archiveProject(t *testing.T, projectID int64) {
+	t.Helper()
+
+	s := db.NewSession()
+	defer s.Close()
+
+	_, err := s.Where(builder.Eq{"id": projectID}).
+		Cols("is_archived").
+		Update(&models.Project{IsArchived: true})
+	require.NoError(t, err)
+	require.NoError(t, s.Commit())
+}
+
+// Project.CanWrite returns ErrProjectIsArchived as its error; propagating it made
+// caldav-go answer 500 instead of 403.
+func TestArchivedProject_WritesAreForbidden(t *testing.T) {
+	const taskContent = `BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Vikunja Todo App//EN
+BEGIN:VTODO
+UID:uid-caldav-new
+DTSTAMP:20230301T073337Z
+SUMMARY:New task
+END:VTODO
+END:VCALENDAR`
+
+	t.Run("create is forbidden", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		archiveProject(t, 36)
+
+		storage := storageFor(caldavFilterUser, 36)
+		storage.task = &models.Task{UID: "uid-caldav-new"}
+
+		_, err := storage.CreateResource(projectPath(36)+"uid-caldav-new.ics", taskContent)
+		require.ErrorIs(t, err, errs.ForbiddenError)
+		db.AssertMissing(t, "tasks", map[string]interface{}{"uid": "uid-caldav-new"})
+	})
+
+	t.Run("update is forbidden", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		archiveProject(t, 36)
+
+		storage := storageFor(caldavFilterUser, 36)
+		storage.task = &models.Task{ID: 40, UID: "uid-caldav-test"}
+
+		_, err := storage.UpdateResource(projectPath(36)+"uid-caldav-test.ics", taskContent)
+		require.ErrorIs(t, err, errs.ForbiddenError)
+		db.AssertCount(t, "tasks", builder.Eq{"id": 40, "title": "Title Caldav Test"}, 1)
+	})
+
+	t.Run("delete is forbidden", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		archiveProject(t, 36)
+
+		storage := storageFor(caldavFilterUser, 36)
+		storage.task = &models.Task{ID: 40, UID: "uid-caldav-test"}
+
+		err := storage.DeleteResource(projectPath(36) + "uid-caldav-test.ics")
+		require.ErrorIs(t, err, errs.ForbiddenError)
+		// Deletion only stamps deleted_at, so mere existence of the row proves nothing.
+		db.AssertCount(t, "tasks", builder.And(builder.Eq{"id": 40}, builder.IsNull{"deleted_at"}), 1)
+	})
+
+	t.Run("archival inherited from a parent project is forbidden too", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		storage := storageFor(caldavOtherUser, inheritedArchivedProjectID)
+		storage.task = &models.Task{UID: "uid-caldav-new"}
+
+		_, err := storage.CreateResource(projectPath(inheritedArchivedProjectID)+"uid-caldav-new.ics", taskContent)
+		require.ErrorIs(t, err, errs.ForbiddenError)
+		db.AssertMissing(t, "tasks", map[string]interface{}{"uid": "uid-caldav-new"})
+	})
+}
