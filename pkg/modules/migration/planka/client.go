@@ -50,7 +50,6 @@ type client struct {
 	jwt     string
 	// ownsJWT: the session was created by us via password login and must be deleted on logout.
 	ownsJWT bool
-	// currentUserID is the Planka id of the authenticated user.
 	currentUserID string
 }
 
@@ -173,7 +172,6 @@ func (c *client) probeMe() (me *plankaUserResponse, status int, err error) {
 	return me, resp.StatusCode, nil
 }
 
-// decodeJSON decodes a response body, refusing to buffer more than maxResponseBytes.
 func decodeJSON(body io.Reader, out any) error {
 	limited := &io.LimitedReader{R: body, N: maxResponseBytes + 1}
 	if err := json.NewDecoder(limited).Decode(out); err != nil {

@@ -208,7 +208,6 @@ async function initMigration() {
 		return
 	}
 
-	// Credentials migrators can't start on their own, they need the form input first.
 	if (migrator.value.isCredentialsMigrator) {
 		return
 	}

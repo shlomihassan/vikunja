@@ -192,7 +192,6 @@ type commentsResponse struct {
 type plankaBoardData struct {
 	plankaBoard
 	boardIncluded
-	// Comments keyed by card id.
 	Comments map[string][]plankaComment
 }
 

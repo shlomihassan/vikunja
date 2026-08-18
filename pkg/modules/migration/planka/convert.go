@@ -386,7 +386,6 @@ func linkAttachmentsMarkdown(attachments []plankaAttachment) string {
 	return md.String()
 }
 
-// customFieldsMarkdown renders the card's custom field values as one table per group.
 func customFieldsMarkdown(values []plankaCustomFieldValue, groups map[string]plankaCustomFieldGroup, fields map[string]plankaCustomField, baseGroups map[string]plankaBaseCustomFieldGroup) string {
 	if len(values) == 0 {
 		return ""
