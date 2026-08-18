@@ -200,6 +200,7 @@ import Mention from '@tiptap/extension-mention'
 
 import {TaskList} from '@tiptap/extension-list'
 import {TaskItemWithId} from './taskItemWithId'
+import {ListKeymapWithJoin} from './listKeymapWithJoin'
 import {BlockquoteWithCommentId} from './blockquoteWithCommentId'
 import {TaskLink} from './taskLink'
 import HardBreak from '@tiptap/extension-hard-break'
@@ -454,11 +455,13 @@ const extensions : Extensions = [
 		codeBlock: false,
 		hardBreak: false,
 		blockquote: false,
+		listKeymap: false,
 		// Registered separately below with custom options; the StarterKit copies
 		// would otherwise also run (e.g. link's openOnClick opening tabs in edit mode).
 		link: false,
 		underline: false,
 	}),
+	ListKeymapWithJoin,
 	BlockquoteWithCommentId,
 
 	CodeBlockLowlight.configure({
