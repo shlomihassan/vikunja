@@ -131,7 +131,7 @@ func TestHumaMigrationPlanka_Unauthenticated(t *testing.T) {
 
 func TestHumaMigrationPlanka_ListedInInfo(t *testing.T) {
 	e := setupMigrationTestEnv(t)
-	rec := humaRequest(t, e, http.MethodGet, "/api/v1/info", "", "", "")
+	rec := humaRequest(t, e, http.MethodGet, "/api/v2/info", "", "", "")
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
 	assert.Contains(t, rec.Body.String(), `"planka"`)
 }
