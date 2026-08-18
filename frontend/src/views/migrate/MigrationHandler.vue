@@ -28,6 +28,96 @@
 						{{ $t('migrate.upload') }}
 					</XButton>
 				</template>
+				<form
+					v-else-if="migrator.isCredentialsMigrator"
+					class="credentials-form"
+					@submit.prevent="migrate"
+				>
+					<p>{{ $t('migrate.credentials.description', {name: migrator.name}) }}</p>
+					<Message
+						v-if="migrationError"
+						variant="danger"
+						class="mbe-4"
+					>
+						{{ migrationError }}
+					</Message>
+					<FormField
+						id="migration-url"
+						v-model="credentials.url"
+						v-focus
+						:label="$t('migrate.credentials.url', {name: migrator.name})"
+						:placeholder="$t('migrate.credentials.urlPlaceholder')"
+						:error="credentialsErrors.url"
+						type="url"
+						autocomplete="url"
+						required
+					/>
+					<div class="field">
+						<label class="label">{{ $t('migrate.credentials.authMethod') }}</label>
+						<div class="control auth-method">
+							<label class="radio">
+								<input
+									v-model="authMethod"
+									type="radio"
+									name="auth-method"
+									value="token"
+								>
+								{{ $t('migrate.credentials.authToken') }}
+							</label>
+							<label class="radio">
+								<input
+									v-model="authMethod"
+									type="radio"
+									name="auth-method"
+									value="password"
+								>
+								{{ $t('migrate.credentials.authPassword') }}
+							</label>
+						</div>
+					</div>
+					<template v-if="authMethod === 'token'">
+						<FormField
+							id="migration-token"
+							v-model="credentials.token"
+							:label="$t('migrate.credentials.token')"
+							:placeholder="$t('migrate.credentials.tokenPlaceholder', {name: migrator.name})"
+							:error="credentialsErrors.token"
+							type="password"
+							autocomplete="off"
+						/>
+						<p class="help">
+							{{ $t('migrate.credentials.tokenHelp', {name: migrator.name}) }}
+						</p>
+					</template>
+					<template v-else>
+						<FormField
+							id="migration-username"
+							v-model="credentials.username"
+							:label="$t('migrate.credentials.username')"
+							:error="credentialsErrors.username"
+							type="text"
+							autocomplete="off"
+						/>
+						<FormField
+							id="migration-password"
+							v-model="credentials.password"
+							:label="$t('migrate.credentials.password')"
+							:error="credentialsErrors.username"
+							type="password"
+							autocomplete="off"
+						/>
+						<p class="help">
+							{{ $t('migrate.credentials.passwordHelp', {name: migrator.name}) }}
+						</p>
+					</template>
+					<XButton
+						:loading="migrationService.loading"
+						:disabled="migrationService.loading || undefined"
+						@click="migrate"
+					>
+						{{ $t('migrate.credentials.start') }}
+					</XButton>
+				</form>
 				<template v-else>
 					<p>{{ $t('migrate.authorize', {name: migrator.name}) }}</p>
 					<XButton
@@ -121,11 +211,12 @@ export default {
 </script>
 
 <script setup lang="ts">
-import {computed, ref, shallowReactive} from 'vue'
+import {computed, reactive, ref, shallowReactive} from 'vue'
 import {useI18n} from 'vue-i18n'
 
 import Logo from '@/assets/logo.svg?component'
 import Message from '@/components/misc/Message.vue'
+import FormField from '@/components/input/FormField.vue'
 
 import AbstractMigrationService, {type MigrationConfig} from '@/services/migrator/abstractMigration'
 import AbstractMigrationFileService from '@/services/migrator/abstractMigrationFile'
@@ -159,6 +250,30 @@ const migrationError = ref('')
 
 const migrator = computed<Migrator>(() => MIGRATORS[props.service])
 
+const authMethod = ref<'token' | 'password'>('token')
+const credentials = reactive({url: '', token: '', username: '', password: ''})
+const credentialsErrors = reactive<{url: string | null, token: string | null, username: string | null}>({url: null, token: null, username: null})
+
+function buildCredentialsConfig(): MigrationConfig | null {
+	const url = credentials.url.trim()
+	credentialsErrors.url = url === '' ? t('migrate.credentials.urlRequired', {name: migrator.value.name}) : null
+	if (authMethod.value === 'token') {
+		credentialsErrors.token = credentials.token.trim() === '' ? t('migrate.credentials.tokenRequired') : null
+		credentialsErrors.username = null
+	} else {
+		credentialsErrors.token = null
+		credentialsErrors.username = credentials.username.trim() === '' || credentials.password === ''
+			? t('migrate.credentials.credentialsRequired')
+			: null
+	}
+	if (credentialsErrors.url || credentialsErrors.token || credentialsErrors.username) {
+		return null
+	}
+	return authMethod.value === 'token'
+		? {url, token: credentials.token.trim()}
+		: {url, username: credentials.username.trim(), password: credentials.password}
+}
+
 // eslint-disable-next-line vue/no-ref-object-reactivity-loss
 const migrationService = shallowReactive(new AbstractMigrationService(migrator.value.id))
 // eslint-disable-next-line vue/no-ref-object-reactivity-loss
@@ -167,7 +282,7 @@ const migrationFileService = shallowReactive(new AbstractMigrationFileService(mi
 useTitle(() => t('migrate.titleService', {name: migrator.value.name}))
 
 async function initMigration() {
-	if (migrator.value.isFileMigrator) {
+	if (migrator.value.isFileMigrator || migrator.value.isCredentialsMigrator) {
 		return
 	}
 
@@ -204,12 +319,20 @@ initMigration()
 const uploadInput = ref<HTMLInputElement | null>(null)
 
 async function migrate() {
+	let migrationConfig: MigrationConfig | File = {code: migratorAuthCode.value}
+
+	if (migrator.value.isCredentialsMigrator) {
+		const config = buildCredentialsConfig()
+		if (config === null) {
+			return
+		}
+		migrationConfig = config
+	}
+
 	isMigrating.value = true
 	lastMigrationFinishedAt.value = null
 	message.value = ''
 	migrationError.value = ''
-
-	let migrationConfig: MigrationConfig | File = {code: migratorAuthCode.value}
 
 	if (migrator.value.isFileMigrator) {
 		if (uploadInput.value?.files?.length === 0) {
@@ -325,6 +448,16 @@ async function migrate() {
 			background-color: var(--primary);
 		}
 	}
+}
+
+.credentials-form {
+	max-inline-size: 500px;
+}
+
+.auth-method {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 1rem;
 }
 
 .migration-buttons {

@@ -1,6 +1,9 @@
 import AbstractService from '../abstractService'
 
-export type MigrationConfig = { code: string }
+export type MigrationConfig =
+	| { code: string }
+	| { url: string, token: string }
+	| { url: string, username: string, password: string }
 
 // This service builds on top of the abstract service and basically just hides away method names.
 // It enables migration services to be created with minimal overhead and even better method names.
