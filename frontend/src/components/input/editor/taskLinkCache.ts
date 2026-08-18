@@ -33,3 +33,7 @@ export function fetchTaskForLink(id: number): Promise<ITask> {
 export function clearTaskLinkCache() {
 	cache.clear()
 }
+
+export function invalidateTaskLink(id: number) {
+	cache.delete(id)
+}

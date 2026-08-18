@@ -7,7 +7,7 @@ vi.mock('@/services/task', () => ({
 	},
 }))
 
-import {fetchTaskForLink, clearTaskLinkCache} from './taskLinkCache'
+import {fetchTaskForLink, clearTaskLinkCache, invalidateTaskLink} from './taskLinkCache'
 
 function httpError(status: number) {
 	return Object.assign(new Error(`http ${status}`), {response: {status}})
@@ -54,5 +54,25 @@ describe('taskLinkCache', () => {
 		await expect(fetchTaskForLink(1)).resolves.toEqual({id: 1, title: 'a'})
 
 		expect(get).toHaveBeenCalledTimes(2)
+	})
+
+	it('refetches after invalidation', async () => {
+		get.mockResolvedValue({id: 1, title: 'a'})
+
+		await fetchTaskForLink(1)
+		invalidateTaskLink(1)
+		await fetchTaskForLink(1)
+
+		expect(get).toHaveBeenCalledTimes(2)
+	})
+
+	it('invalidating an unknown id is a no-op', async () => {
+		get.mockResolvedValue({id: 1, title: 'a'})
+
+		invalidateTaskLink(999)
+		await fetchTaskForLink(1)
+		await fetchTaskForLink(1)
+
+		expect(get).toHaveBeenCalledTimes(1)
 	})
 })
