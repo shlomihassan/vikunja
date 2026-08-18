@@ -137,6 +137,13 @@ func handleSyncCollectionReport(c *echo.Context, body string, storage *VikunjaCa
 		return writeSyncResponse(c, rr, rr.projectTasks, nil, newToken, includeCalendarData)
 	}
 
+	// Deletions are looked up by project_id, which no task row ever has for a
+	// pseudo project, so a delta here would never contain tombstones.
+	if models.IsPseudoProjectID(projectID) {
+		log.Debugf("[CALDAV sync-collection] project=%d is a pseudo project → 403 valid-sync-token to force a full resync", projectID)
+		return writeForbiddenValidSyncToken(c)
+	}
+
 	tokenProjectID, tokenTS, ok := parseSyncToken(rawToken)
 	if !ok {
 		log.Warningf("[CALDAV sync-collection] project=%d could not parse token %q → 403 valid-sync-token", projectID, rawToken)
