@@ -53,9 +53,8 @@ func DownloadFileWithHeaders(url string, headers http.Header) (buf *bytes.Buffer
 	return
 }
 
-// DownloadFileWithHeadersLimited downloads a file with the given client, failing on a non-200 status
-// or when the content is larger than maxBytes. Pass a client with a redirect policy when the headers
-// carry credentials, otherwise go replays them across hosts.
+// DownloadFileWithHeadersLimited downloads at most maxBytes with the given client (non-200 is an error).
+// Pass a client with a redirect policy when the headers carry credentials: go replays them across hosts.
 func DownloadFileWithHeadersLimited(hc *http.Client, url string, headers http.Header, maxBytes int64) (*bytes.Buffer, error) {
 	resp, err := getFile(hc, url, headers)
 	if err != nil {
@@ -104,8 +103,8 @@ func DoGetWithHeaders(urlStr string, headers map[string]string) (resp *http.Resp
 	return DoGetWithClient(utils.NewSSRFSafeHTTPClient(), urlStr, headers)
 }
 
-// DoGetWithClient makes an HTTP GET request with custom headers using the given client. Pass a client
-// with a redirect policy when the headers carry credentials, otherwise go replays them across hosts.
+// DoGetWithClient is DoGetWithHeaders with a caller-provided client, e.g. one with a redirect policy
+// so credential headers are not replayed across hosts.
 func DoGetWithClient(hc *http.Client, urlStr string, headers map[string]string) (resp *http.Response, err error) {
 	err = utils.RetryWithBackoff("HTTP GET "+urlStr, func() error {
 		req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, urlStr, nil)

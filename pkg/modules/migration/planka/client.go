@@ -38,8 +38,7 @@ import (
 // maxResponseBytes caps how much json a planka instance can make us buffer.
 const maxResponseBytes = 64 << 20
 
-// credentialCheckTimeout bounds login, the me probes and logout together: they run inside an http
-// handler and are not retried, so the whole check gets one deadline instead of one per request.
+// One deadline for login + probes + logout: the check runs inside an http handler and is not retried.
 const credentialCheckTimeout = 15 * time.Second
 
 // client talks to a Planka v2 instance. Exactly one of apiKey / jwt is set after login.
