@@ -8,7 +8,7 @@ import TaskLinkView from './TaskLinkView.vue'
 
 const PLAIN_ANCHOR_ATTRIBUTES = ['href', 'target', 'rel']
 
-// Matches the Link mark's default HTMLAttributes (see NonInclusiveLink.configure in TipTap.vue).
+// Pasted taskLink attrs must serialize identically to the Link mark's anchors (NonInclusiveLink.configure in TipTap.vue), hence one shared constant.
 export const LINK_HTML_ATTRIBUTES = {target: '_blank', rel: 'noopener noreferrer nofollow'}
 
 // In-memory only: a plain <a href> whose text equals its same-origin /tasks/:id href

@@ -4,41 +4,33 @@ import type {ITask} from '@/modelTypes/ITask'
 
 const cache = new Map<number, Promise<ITask>>()
 
-// Bumped on every eviction so already-mounted pills refetch.
+// Bumped on eviction: mounted pills refetch, keeping the stale task visible meanwhile.
 export const taskLinkCacheVersion = shallowRef(0)
 
-function isPermanentError(e: unknown): boolean {
-	const status = (e as {response?: {status?: number}})?.response?.status
-	return status === 403 || status === 404
+// Bumped when the authenticated identity changes: pills must drop what they show.
+export const taskLinkIdentityVersion = shallowRef(0)
+
+export function getCachedTaskLink(id: number): Promise<ITask> | undefined {
+	return cache.get(id)
 }
 
-// The loader is passed in to keep this a leaf module: services/task.ts invalidates
-// through here, so importing it would create a module cycle.
-//
-// One request per task id shared by all pills. 403/404 stay cached (pill degrades to a
-// plain link); other failures are evicted so a later mount can retry.
-export function fetchTaskForLink(id: number, load: (id: number) => Promise<ITask>): Promise<ITask> {
-	const cached = cache.get(id)
-	if (cached) {
-		return cached
+export function setCachedTaskLink(id: number, task: Promise<ITask>) {
+	cache.set(id, task)
+}
+
+// Takes the promise so a late rejection cannot evict a newer entry for the same id.
+export function deleteCachedTaskLink(id: number, task: Promise<ITask>) {
+	if (cache.get(id) === task) {
+		cache.delete(id)
 	}
-
-	const promise = load(id)
-	promise.catch(e => {
-		if (!isPermanentError(e)) {
-			cache.delete(id)
-		}
-	})
-	cache.set(id, promise)
-	return promise
-}
-
-export function clearTaskLinkCache() {
-	cache.clear()
-	taskLinkCacheVersion.value++
 }
 
 export function invalidateTaskLink(id: number) {
 	cache.delete(id)
 	taskLinkCacheVersion.value++
+}
+
+export function clearTaskLinkCache() {
+	cache.clear()
+	taskLinkIdentityVersion.value++
 }

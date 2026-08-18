@@ -4,19 +4,17 @@ import {ref} from 'vue'
 import {mount, flushPromises} from '@vue/test-utils'
 
 const fetchTaskForLink = vi.fn()
+vi.mock('@/helpers/fetchTaskForLink', () => ({
+	fetchTaskForLink: (id: number) => fetchTaskForLink(id),
+}))
+
 vi.mock('@/helpers/taskLinkCache', async () => {
 	const vue = await import('vue')
 	return {
-		fetchTaskForLink: (id: number) => fetchTaskForLink(id),
 		taskLinkCacheVersion: vue.ref(0),
+		taskLinkIdentityVersion: vue.ref(0),
 	}
 })
-
-vi.mock('@/services/task', () => ({
-	default: class {
-		get = vi.fn()
-	},
-}))
 
 const baseStore = {currentProject: null as {id: number} | null}
 vi.mock('@/stores/base', () => ({
@@ -32,7 +30,7 @@ vi.mock('@/helpers/getProjectTitle', () => ({
 	getProjectTitle: (project: {title: string}) => project.title,
 }))
 
-import {taskLinkCacheVersion} from '@/helpers/taskLinkCache'
+import {taskLinkCacheVersion, taskLinkIdentityVersion} from '@/helpers/taskLinkCache'
 import TaskLinkPill from './TaskLinkPill.vue'
 import {taskLinkCurrentProjectIdKey} from './taskLinkContext'
 
@@ -184,6 +182,53 @@ describe('TaskLinkPill', () => {
 		await flushPromises()
 
 		expect(fetchTaskForLink).toHaveBeenCalledWith(5)
+		expect(wrapper.find('.task-link-pill__title').text()).toBe('Renamed')
+	})
+
+	it('keeps the task when a refetch fails', async () => {
+		fetchTaskForLink.mockResolvedValue(makeTask())
+		const wrapper = await mountPill()
+
+		fetchTaskForLink.mockRejectedValue(new Error('nope'))
+		taskLinkCacheVersion.value++
+		await flushPromises()
+
+		expect(wrapper.find('.task-link-pill--fallback').exists()).toBe(false)
+		expect(wrapper.find('.task-link-pill__title').text()).toBe('Fix the thing')
+	})
+
+	it('drops the task without refetching when the identity changes', async () => {
+		fetchTaskForLink.mockResolvedValue(makeTask())
+		const wrapper = await mountPill()
+
+		fetchTaskForLink.mockClear()
+		taskLinkIdentityVersion.value++
+		await flushPromises()
+
+		expect(fetchTaskForLink).not.toHaveBeenCalled()
+		expect(wrapper.find('.task-link-pill--loading').text()).toBe(HREF)
+
+		fetchTaskForLink.mockResolvedValue(makeTask({title: 'Under new auth'}))
+		taskLinkCacheVersion.value++
+		await flushPromises()
+
+		expect(wrapper.find('.task-link-pill__title').text()).toBe('Under new auth')
+	})
+
+	it('discards a result superseded by a newer fetch', async () => {
+		let resolveFirst: (task: unknown) => void = () => {}
+		fetchTaskForLink.mockReturnValueOnce(new Promise(resolve => {
+			resolveFirst = resolve
+		}))
+		const wrapper = await mountPill()
+
+		fetchTaskForLink.mockResolvedValue(makeTask({title: 'Renamed'}))
+		taskLinkCacheVersion.value++
+		await flushPromises()
+
+		resolveFirst(makeTask({title: 'Stale'}))
+		await flushPromises()
+
 		expect(wrapper.find('.task-link-pill__title').text()).toBe('Renamed')
 	})
 })

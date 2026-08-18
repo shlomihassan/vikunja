@@ -42,11 +42,11 @@
 import {computed, inject, ref, watch} from 'vue'
 
 import type {ITask} from '@/modelTypes/ITask'
-import TaskModel, {getTaskIdentifier} from '@/models/task'
-import TaskService from '@/services/task'
+import {getTaskIdentifier} from '@/models/task'
 import {getProjectTitle} from '@/helpers/getProjectTitle'
 import {parseTaskIdFromUrl} from '@/helpers/parseTaskIdFromUrl'
-import {fetchTaskForLink, taskLinkCacheVersion} from '@/helpers/taskLinkCache'
+import {fetchTaskForLink} from '@/helpers/fetchTaskForLink'
+import {taskLinkCacheVersion, taskLinkIdentityVersion} from '@/helpers/taskLinkCache'
 import {useBaseStore} from '@/stores/base'
 import {useProjectStore} from '@/stores/projects'
 import TaskGlanceTooltip from '@/components/tasks/partials/TaskGlanceTooltip.vue'
@@ -77,24 +77,36 @@ const state = ref<PillState>({status: 'loading'})
 
 const taskId = computed(() => parseTaskIdFromUrl(props.href))
 
+// A different identity must never keep the previous one's task on screen. No refetch here:
+// logout and link share auth navigate away; a remount or invalidation fetches again.
+watch(taskLinkIdentityVersion, () => {
+	if (state.value.status === 'loaded') {
+		state.value = {status: 'loading'}
+	}
+})
+
 watch([taskId, taskLinkCacheVersion], async ([id], previous) => {
 	if (id === null) {
 		state.value = {status: 'invalid'}
 		return
 	}
-	// On a cache invalidation, keep the stale task visible until the refetch
-	// resolves instead of flashing back to the raw url.
+	const cacheVersion = taskLinkCacheVersion.value
+	const identityVersion = taskLinkIdentityVersion.value
+	// Keep a stale task visible across a refetch instead of flashing back to the raw url.
 	if (state.value.status !== 'loaded' || id !== previous?.[0]) {
 		state.value = {status: 'loading'}
 	}
+	const superseded = () => taskId.value !== id
+		|| cacheVersion !== taskLinkCacheVersion.value
+		|| identityVersion !== taskLinkIdentityVersion.value
 	try {
-		const task = await fetchTaskForLink(id, () => new TaskService().get(new TaskModel({id})))
-		if (taskId.value !== id) {
+		const task = await fetchTaskForLink(id)
+		if (superseded() || (state.value.status === 'loaded' && state.value.task === task)) {
 			return
 		}
 		state.value = {status: 'loaded', task}
 	} catch {
-		if (taskId.value === id) {
+		if (!superseded() && state.value.status !== 'loaded') {
 			state.value = {status: 'error'}
 		}
 	}

@@ -51,7 +51,7 @@ export default class TaskService extends AbstractService<ITask> {
 
 	async update(model: ITask) {
 		const updated = await super.update(model)
-		invalidateTaskLink(updated.id ?? model.id)
+		invalidateTaskLink(model.id)
 		return updated
 	}
 
