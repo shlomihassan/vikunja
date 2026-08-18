@@ -103,6 +103,15 @@ func ProjectHandler(c *echo.Context) error {
 		return handlePropPatch(c, string(body), storage.project, u)
 	}
 
+	// caldav-go advertises PUT and DELETE unconditionally; pseudo collections
+	// always answer those with 403, so clients would retry forever.
+	if c.Request().Method == http.MethodOptions && models.IsPseudoProjectID(storage.project.ID) {
+		log.Debugf("[CALDAV] OPTIONS for read-only pseudo project %d by user %s", storage.project.ID, u.Username)
+		c.Response().Header().Set("DAV", "1, 3, calendar-access")
+		c.Response().Header().Set("Allow", "GET, HEAD, OPTIONS, PROPFIND, REPORT")
+		return c.NoContent(http.StatusOK)
+	}
+
 	caldav.SetupStorage(storage)
 	setupUser(ProjectHomeSetPath)
 	caldav.SetupSupportedComponents([]string{lib.VCALENDAR, lib.VTODO})
