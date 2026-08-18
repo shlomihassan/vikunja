@@ -55,6 +55,8 @@ describe('parseTaskIdFromUrl', () => {
 		expect(parseTaskIdFromUrl('https://vikunja.example.com/tasks/9')).toBe(9)
 		expect(parseTaskIdFromUrl('http://localhost:3000/tasks/9')).toBe(9)
 		expect(parseTaskIdFromUrl('https://other.example.com/tasks/9')).toBeNull()
+		expect(parseTaskIdFromUrl('https://vikunja.example.com.evil.com/tasks/9')).toBeNull()
+		expect(parseTaskIdFromUrl('https://evil.vikunja.example.com/tasks/9')).toBeNull()
 	})
 
 	it('respects a path in the configured frontend url', () => {
@@ -65,8 +67,6 @@ describe('parseTaskIdFromUrl', () => {
 	})
 
 	it('only accepts the current origin when no frontend url is configured', () => {
-		expect(useConfigStore().frontendUrl).toBe('')
-
 		expect(parseTaskIdFromUrl('http://localhost:3000/tasks/9')).toBe(9)
 		expect(parseTaskIdFromUrl('https://vikunja.example.com/tasks/9')).toBeNull()
 	})

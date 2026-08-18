@@ -1,9 +1,14 @@
-import {describe, it, expect} from 'vitest'
+import {describe, it, expect, beforeEach} from 'vitest'
+import {createPinia, setActivePinia} from 'pinia'
 import {Editor} from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import {TaskLink} from './taskLink'
 
 const TASK_URL = 'http://localhost:3000/tasks/123'
+
+beforeEach(() => {
+	setActivePinia(createPinia())
+})
 
 describe('TaskLink extension', () => {
 	const createEditor = (content: string = '') => {

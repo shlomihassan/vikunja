@@ -1,5 +1,3 @@
-import {getActivePinia} from 'pinia'
-
 import {getFullBaseUrl} from '@/helpers/getFullBaseUrl'
 import {useConfigStore} from '@/stores/config'
 
@@ -13,10 +11,6 @@ function getAcceptedBases(): AppBase[] {
 		origin: window.location.origin,
 		pathname: getFullBaseUrl(),
 	}]
-
-	if (getActivePinia() === undefined) {
-		return bases
-	}
 
 	// Permalinks the app generates (comment links, mails) use the configured frontend url,
 	// which can differ from the open origin.
