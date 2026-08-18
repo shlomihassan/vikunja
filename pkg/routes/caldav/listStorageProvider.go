@@ -107,16 +107,22 @@ func (vcls *VikunjaCaldavProjectStorage) GetResources(rpath string, withChildren
 		if withChildren {
 			resources := []data.Resource{r}
 
-			// Check if there are tasks to iterate over
-			if vcls.project.Tasks != nil {
-				for i := range vcls.project.Tasks {
-					taskResource := VikunjaProjectResourceAdapter{
-						project:      vcls.project,
-						task:         &vcls.project.Tasks[i].Task,
-						isCollection: false,
-					}
-					addTaskResource(vcls.project.ID, &vcls.project.Tasks[i].Task, &taskResource, &resources)
+			emitted := make(map[string]bool, len(vcls.project.Tasks))
+			for i := range vcls.project.Tasks {
+				task := &vcls.project.Tasks[i].Task
+				// tasks.uid has no unique index, so two same-UID tasks would map to one href.
+				href := taskURL(vcls.project.ID, task)
+				if emitted[href] {
+					continue
 				}
+				emitted[href] = true
+
+				taskResource := VikunjaProjectResourceAdapter{
+					project:      vcls.project,
+					task:         task,
+					isCollection: false,
+				}
+				addTaskResource(vcls.project.ID, task, &taskResource, &resources)
 			}
 			return resources, nil
 		}
@@ -323,6 +329,20 @@ func denyArchived(can bool, err error) (bool, error) {
 	return can, err
 }
 
+// checkReadPermissionsForProjects takes its instance-admin branch ahead of the pseudo
+// project cases, so for an instance admin a pseudo id finds no row and errors instead
+// of returning a verdict. Treat that as "not readable".
+func (vcls *VikunjaCaldavProjectStorage) canReadCollection(s *xorm.Session) (bool, error) {
+	if vcls.project == nil {
+		return false, nil
+	}
+	can, _, err := vcls.project.CanRead(s, vcls.user)
+	if models.IsErrProjectDoesNotExist(err) {
+		return false, nil
+	}
+	return can, err
+}
+
 // Read-only shares and pseudo collections are both the model's call, not the route's.
 func (vcls *VikunjaCaldavProjectStorage) canWriteCollection(s *xorm.Session) (bool, error) {
 	if vcls.project == nil {
@@ -349,8 +369,8 @@ func (vcls *VikunjaCaldavProjectStorage) collectionContainsAll(s *xorm.Session, 
 		ProjectID: vcls.project.ID,
 		Filter:    "id in " + strings.Join(ids, ","),
 	}
-	// page -1 disables paging - the filter already bounds the result to the candidates.
-	result, _, _, err := tc.ReadAll(s, vcls.user, "", -1, 0)
+	// No paging - the filter already bounds the result to the candidates.
+	result, _, _, err := tc.ReadAll(s, vcls.user, "", 0, -1)
 	if err != nil {
 		// A stale href naming an unreadable saved filter is a miss: a 500 here would leak
 		// filter ids and abort the whole multiget REPORT.
@@ -1028,15 +1048,16 @@ func (vcls *VikunjaCaldavProjectStorage) getProjectRessource(isCollection bool) 
 		return
 	}
 
-	can, _, err := vcls.project.CanRead(s, vcls.user)
+	can, err := vcls.canReadCollection(s)
 	if err != nil {
 		_ = s.Rollback()
 		return
 	}
 	if !can {
 		_ = s.Rollback()
-		log.Errorf("User %v tried to access a caldav resource (Project %v) which they are not allowed to access", vcls.user.Username, vcls.project.ID)
-		return rr, models.ErrUserDoesNotHaveAccessToProject{ProjectID: vcls.project.ID, UserID: vcls.user.ID}
+		log.Debugf("User %v tried to access a caldav resource (Project %v) which they are not allowed to access", vcls.user.Username, vcls.project.ID)
+		// Any other error becomes a 500 in caldav-go, which would tell the client the collection exists.
+		return rr, errs.ResourceNotFoundError
 	}
 	err = vcls.project.ReadOne(s, vcls.user)
 	if err != nil {

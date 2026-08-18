@@ -103,26 +103,21 @@ func ProjectHandler(c *echo.Context) error {
 		return handlePropPatch(c, string(body), storage.project, u)
 	}
 
-	// caldav-go advertises PUT and DELETE unconditionally; pseudo collections and
-	// archived projects always answer those with 403, so clients would retry forever.
+	// caldav-go advertises PUT and DELETE unconditionally; a collection the user cannot
+	// write to always answers those with 403, so clients would retry forever.
 	if c.Request().Method == http.MethodOptions && storage.project.ID != 0 {
 		s := db.NewSession()
 		defer s.Close()
 
-		readOnly := models.IsPseudoProjectID(storage.project.ID)
-		if !readOnly {
-			// Archival is inherited from parent projects, so the is_archived column alone is not enough.
-			err := storage.project.CheckIsArchived(s)
-			if err != nil && !models.IsErrProjectIsArchived(err) {
-				return echo.NewHTTPError(http.StatusInternalServerError, "internal server error").Wrap(err)
-			}
-			readOnly = err != nil
+		canWrite, err := denyArchived(storage.project.CanWrite(s, u))
+		if err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "internal server error").Wrap(err)
 		}
 
-		if readOnly {
-			// getProjectFromParam resolves saved filters without a permission check,
-			// so answering 200 here would leak which filter ids exist.
-			can, _, err := storage.project.CanRead(s, u)
+		if !canWrite {
+			// getProjectFromParam does no permission check, so answering 200 here
+			// would leak which project and filter ids exist.
+			can, err := storage.canReadCollection(s)
 			if err != nil {
 				return echo.NewHTTPError(http.StatusInternalServerError, "internal server error").Wrap(err)
 			}
