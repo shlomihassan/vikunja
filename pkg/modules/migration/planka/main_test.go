@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 	log.InitLogger()
 	config.InitDefaultConfig()
 	// httptest servers listen on 127.0.0.1
-	config.OutgoingRequestsAllowNonRoutableIPs.Set("true")
+	config.OutgoingRequestsAllowNonRoutableIPs.Set(true)
 
 	files.InitTests()
 	user.InitTests()

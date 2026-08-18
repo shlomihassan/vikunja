@@ -17,6 +17,7 @@
 package webtests
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	"code.vikunja.io/api/pkg/events"
 	"code.vikunja.io/api/pkg/modules/migration"
 	migrationHandler "code.vikunja.io/api/pkg/modules/migration/handler"
+	"code.vikunja.io/api/pkg/modules/migration/planka"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -69,19 +71,21 @@ func TestHumaMigrationPlanka(t *testing.T) {
 	t.Run("migrate rejects missing url", func(t *testing.T) {
 		rec := humaRequest(t, e, http.MethodPost, "/api/v2/migration/planka/migrate", `{"token":"good"}`, token, "")
 		assert.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), fmt.Sprintf(`"code":%d`, planka.ErrCodeInvalidConfig), "body: %s", rec.Body.String())
 	})
 
 	t.Run("migrate rejects missing credentials", func(t *testing.T) {
 		rec := humaRequest(t, e, http.MethodPost, "/api/v2/migration/planka/migrate", `{"url":"`+srv.URL+`","username":"me"}`, token, "")
 		assert.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), fmt.Sprintf(`"code":%d`, planka.ErrCodeInvalidConfig), "body: %s", rec.Body.String())
 	})
 
 	t.Run("migrate rejects bad credentials", func(t *testing.T) {
 		events.ClearDispatchedEvents()
-		rec := humaRequest(t, e, http.MethodPost, "/api/v2/migration/planka/migrate", `{"url":"`+srv.URL+`","token":"bad"}`, token, "")
+		rec := humaRequest(t, e, http.MethodPost, "/api/v2/migration/planka/migrate", `{"url":"`+srv.URL+`","token":"very-secret-token-value"}`, token, "")
 		assert.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
-		assert.Contains(t, rec.Body.String(), "rejected the provided credentials")
-		assert.NotContains(t, rec.Body.String(), "bad", "the token must not be echoed back")
+		assert.Contains(t, rec.Body.String(), fmt.Sprintf(`"code":%d`, planka.ErrCodeInvalidCredentials), "body: %s", rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), "very-secret-token-value", "the token must not be echoed back")
 	})
 
 	t.Run("migrate kicks off the migration", func(t *testing.T) {
