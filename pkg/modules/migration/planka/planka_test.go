@@ -49,7 +49,7 @@ func TestFetchAll(t *testing.T) {
 
 	c, err := newClient(srv.URL)
 	require.NoError(t, err)
-	require.NoError(t, c.login("key", "", ""))
+	require.NoError(t, c.login(t.Context(), "key", "", ""))
 
 	data, err := fetchAll(c)
 	require.NoError(t, err)
@@ -87,7 +87,7 @@ func TestFetchBoardV1Unsupported(t *testing.T) {
 
 	c, err := newClient(srv.URL)
 	require.NoError(t, err)
-	require.NoError(t, c.login("key", "", ""))
+	require.NoError(t, c.login(t.Context(), "key", "", ""))
 
 	_, err = fetchBoard(c, "30")
 	var errVersion *ErrUnsupportedVersion
@@ -101,7 +101,7 @@ func TestConvertPlankaToVikunja(t *testing.T) {
 
 	c, err := newClient(srv.URL)
 	require.NoError(t, err)
-	require.NoError(t, c.login("key", "", ""))
+	require.NoError(t, c.login(t.Context(), "key", "", ""))
 
 	data, err := fetchAll(c)
 	require.NoError(t, err)

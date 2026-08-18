@@ -136,12 +136,15 @@ func (f *fakePlanka) handler() http.Handler {
 				_, _ = w.Write([]byte(`{"items":[` + strings.Join(items, ",") + `],"included":{"users":[],"cardLabels":[{"cardId":"51","labelId":"1"}]}}`))
 			case "51":
 				assert.Equal(f.t, "2024-01-07T00:00:00Z", q.Get("before[listChangedAt]"))
-				_, _ = w.Write([]byte(`{"items":[{"id":"50","name":"c50","listId":"77","listChangedAt":null}],"included":{"users":[],"cardLabels":[{"cardId":"50","labelId":"1"}]}}`))
+				_, _ = w.Write([]byte(`{"items":[{"id":"50","name":"c50","listId":"77","listChangedAt":"2024-01-02T00:00:00.000Z"}],"included":{"users":[],"cardLabels":[{"cardId":"50","labelId":"1"}]}}`))
 			default:
 				assert.Equal(f.t, "50", q.Get("before[id]"))
-				assert.False(f.t, q.Has("before[listChangedAt]"), "a card without listChangedAt is paged by id only")
+				assert.Equal(f.t, "2024-01-02T00:00:00Z", q.Get("before[listChangedAt]"), "planka rejects a cursor without the timestamp")
 				_, _ = w.Write([]byte(`{"items":[],"included":{}}`))
 			}
+		case "/api/lists/78/cards":
+			assert.False(f.t, r.URL.Query().Has("before[id]"), "a card without listChangedAt cannot be paged past")
+			_, _ = w.Write([]byte(`{"items":[{"id":"9","name":"c9","listId":"78","listChangedAt":null}],"included":{}}`))
 		case "/attachments/7/download/big.bin":
 			_, _ = w.Write(make([]byte, 3*1024*1024))
 		case "/attachments/8/download/small.bin":
@@ -240,10 +243,35 @@ func TestClientDoesNotFollowCrossHostRedirects(t *testing.T) {
 	c, err := newClient(srv.URL)
 	require.NoError(t, err)
 	var errNoPlanka *ErrNoPlankaAtURL
-	require.ErrorAs(t, c.login("key", "", ""), &errNoPlanka)
-	require.ErrorAs(t, c.login("", "user@example.com", "secret"), &errNoPlanka)
+	require.ErrorAs(t, c.login(t.Context(), "key", "", ""), &errNoPlanka)
+	require.ErrorAs(t, c.login(t.Context(), "", "user@example.com", "secret"), &errNoPlanka)
 	assert.Empty(t, other.requestsTo("/api/users/me"), "the api key must not be replayed on another host")
 	assert.Empty(t, other.requestsTo("/api/access-tokens"), "the password must not be replayed on another host")
+
+	c.apiKey = "key"
+	require.Error(t, c.get("/api/projects", nil, &projectsResponse{}))
+	assert.Empty(t, other.requestsTo("/api/projects"), "the api key must not be replayed on another host")
+
+	_, err = c.download("8", "small.bin")
+	require.Error(t, err)
+	assert.Empty(t, other.requestsTo("/attachments/8/download/small.bin"), "the download credentials must not be replayed on another host")
+}
+
+func TestRedirectPolicy(t *testing.T) {
+	newReq := func(target string) *http.Request {
+		req, err := http.NewRequest(http.MethodGet, target, nil) //nolint:noctx // no request is sent
+		require.NoError(t, err)
+		return req
+	}
+
+	policy := redirectPolicy("planka.example.com", "https")
+	require.NoError(t, policy(newReq("https://PLANKA.example.com/api/users/me"), nil), "the host compare is case insensitive")
+	require.Error(t, policy(newReq("http://planka.example.com/api/users/me"), nil), "https must not be downgraded")
+	require.Error(t, policy(newReq("https://evil.example.com/api/users/me"), nil))
+	require.Error(t, policy(newReq("https://planka.example.com/"), make([]*http.Request, 10)))
+
+	policy = redirectPolicy("planka.example.com", "http")
+	require.NoError(t, policy(newReq("http://planka.example.com/api/users/me"), nil))
 }
 
 func TestLoginRejectsEmptyUser(t *testing.T) {
@@ -260,8 +288,8 @@ func TestLoginRejectsEmptyUser(t *testing.T) {
 	c, err := newClient(srv.URL)
 	require.NoError(t, err)
 	var errNoPlanka *ErrNoPlankaAtURL
-	require.ErrorAs(t, c.login("key", "", ""), &errNoPlanka)
-	require.ErrorAs(t, c.login("", "user@example.com", "secret"), &errNoPlanka)
+	require.ErrorAs(t, c.login(t.Context(), "key", "", ""), &errNoPlanka)
+	require.ErrorAs(t, c.login(t.Context(), "", "user@example.com", "secret"), &errNoPlanka)
 }
 
 func TestCheckCredentialsIsSSRFSafe(t *testing.T) {
@@ -282,7 +310,7 @@ func TestLoginWithAPIKey(t *testing.T) {
 
 	c, err := newClient(srv.URL)
 	require.NoError(t, err)
-	require.NoError(t, c.login("key123", "", ""))
+	require.NoError(t, c.login(t.Context(), "key123", "", ""))
 	assert.Equal(t, "1", c.currentUserID)
 
 	me := &plankaUserResponse{}
@@ -302,7 +330,7 @@ func TestLoginWithBearerToken(t *testing.T) {
 
 	c, err := newClient(srv.URL)
 	require.NoError(t, err)
-	require.NoError(t, c.login("jwt123", "", ""))
+	require.NoError(t, c.login(t.Context(), "jwt123", "", ""))
 
 	me := &plankaUserResponse{}
 	require.NoError(t, c.get("/api/users/me", nil, me))
@@ -319,7 +347,7 @@ func TestLoginWithBearerToken(t *testing.T) {
 	assert.Equal(t, "accessToken=jwt123", c.downloadHeaders().Get("Cookie"))
 
 	// a token we did not create is not deleted on logout
-	c.logout()
+	c.logout(t.Context())
 	assert.Equal(t, 0, f.deleted)
 }
 
@@ -328,7 +356,7 @@ func TestLoginTokenRejected(t *testing.T) {
 
 	c, err := newClient(srv.URL)
 	require.NoError(t, err)
-	err = c.login("nope", "", "")
+	err = c.login(t.Context(), "nope", "", "")
 	var errInvalid *ErrInvalidCredentials
 	require.ErrorAs(t, err, &errInvalid)
 }
@@ -340,13 +368,13 @@ func TestLoginNoPlankaAtURL(t *testing.T) {
 	c, err := newClient(srv.URL)
 	require.NoError(t, err)
 	var errNoPlanka *ErrNoPlankaAtURL
-	require.ErrorAs(t, c.login("key", "", ""), &errNoPlanka)
-	require.ErrorAs(t, c.login("", "user@example.com", "secret"), &errNoPlanka)
+	require.ErrorAs(t, c.login(t.Context(), "key", "", ""), &errNoPlanka)
+	require.ErrorAs(t, c.login(t.Context(), "", "user@example.com", "secret"), &errNoPlanka)
 
 	// nothing listening
 	c, err = newClient("http://127.0.0.1:1")
 	require.NoError(t, err)
-	require.ErrorAs(t, c.login("key", "", ""), &errNoPlanka)
+	require.ErrorAs(t, c.login(t.Context(), "key", "", ""), &errNoPlanka)
 }
 
 func TestLoginWithPassword(t *testing.T) {
@@ -356,7 +384,7 @@ func TestLoginWithPassword(t *testing.T) {
 
 	c, err := newClient(srv.URL)
 	require.NoError(t, err)
-	require.NoError(t, c.login("", "user@example.com", "secret"))
+	require.NoError(t, c.login(t.Context(), "", "user@example.com", "secret"))
 	assert.Equal(t, "1", c.currentUserID)
 
 	for _, r := range f.requestsTo("/api/users/me") {
@@ -364,7 +392,7 @@ func TestLoginWithPassword(t *testing.T) {
 		assert.Empty(t, r.Header.Get("X-Api-Key"))
 	}
 
-	c.logout()
+	c.logout(t.Context())
 	assert.Equal(t, 1, f.deleted)
 }
 
@@ -373,7 +401,7 @@ func TestLoginWithPasswordRejected(t *testing.T) {
 
 	c, err := newClient(srv.URL)
 	require.NoError(t, err)
-	err = c.login("", "user@example.com", "secret")
+	err = c.login(t.Context(), "", "user@example.com", "secret")
 	var errInvalid *ErrInvalidCredentials
 	require.ErrorAs(t, err, &errInvalid)
 }
@@ -384,7 +412,7 @@ func TestLoginWithPasswordTOTP(t *testing.T) {
 
 	c, err := newClient(srv.URL)
 	require.NoError(t, err)
-	err = c.login("", "user@example.com", "secret")
+	err = c.login(t.Context(), "", "user@example.com", "secret")
 	var errTOTP *ErrTOTPRequired
 	require.ErrorAs(t, err, &errTOTP)
 }
@@ -395,8 +423,8 @@ func TestLoginMissingCredentials(t *testing.T) {
 	require.NoError(t, err)
 
 	var errInvalid *ErrInvalidConfig
-	require.ErrorAs(t, c.login("", "", ""), &errInvalid)
-	require.ErrorAs(t, c.login("", "user", ""), &errInvalid)
+	require.ErrorAs(t, c.login(t.Context(), "", "", ""), &errInvalid)
+	require.ErrorAs(t, c.login(t.Context(), "", "user", ""), &errInvalid)
 }
 
 func TestFetchCommentsPaginates(t *testing.T) {
@@ -405,7 +433,7 @@ func TestFetchCommentsPaginates(t *testing.T) {
 
 	c, err := newClient(srv.URL)
 	require.NoError(t, err)
-	require.NoError(t, c.login("key", "", ""))
+	require.NoError(t, c.login(t.Context(), "key", "", ""))
 
 	comments, _, err := fetchComments(c, "42")
 	require.NoError(t, err)
@@ -421,13 +449,27 @@ func TestFetchArchivedCardsPaginates(t *testing.T) {
 
 	c, err := newClient(srv.URL)
 	require.NoError(t, err)
-	require.NoError(t, c.login("key", "", ""))
+	require.NoError(t, c.login(t.Context(), "key", "", ""))
 
 	bd := &plankaBoardData{}
 	require.NoError(t, fetchArchivedCards(c, "77", bd))
 	assert.Len(t, bd.Cards, 51)
 	assert.Len(t, bd.CardLabels, 2, "included data of every page is merged")
 	assert.Len(t, f.requestsTo("/api/lists/77/cards"), 3)
+}
+
+func TestFetchArchivedCardsStopsWithoutListChangedAt(t *testing.T) {
+	f, srv := newFake(t)
+	f.validAPIKey = "key"
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	require.NoError(t, c.login(t.Context(), "key", "", ""))
+
+	bd := &plankaBoardData{}
+	require.NoError(t, fetchArchivedCards(c, "78", bd))
+	assert.Len(t, bd.Cards, 1)
+	assert.Len(t, f.requestsTo("/api/lists/78/cards"), 1, "paging stops instead of sending a cursor planka rejects")
 }
 
 func TestDownloadCapsSize(t *testing.T) {
@@ -444,7 +486,7 @@ func TestDownloadCapsSize(t *testing.T) {
 
 	c, err := newClient(srv.URL)
 	require.NoError(t, err)
-	require.NoError(t, c.login("key", "", ""))
+	require.NoError(t, c.login(t.Context(), "key", "", ""))
 
 	_, err = c.download("7", "big.bin")
 	var errTooLarge files.ErrFileIsTooLarge

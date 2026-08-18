@@ -18,6 +18,7 @@ package planka
 
 import (
 	"bytes"
+	"context"
 
 	"code.vikunja.io/api/pkg/log"
 	"code.vikunja.io/api/pkg/modules/migration"
@@ -48,21 +49,23 @@ func (m *Migrator) validate() error {
 	if m.URL == "" || (m.Token == "" && (m.Username == "" || m.Password == "")) {
 		return &ErrInvalidConfig{}
 	}
-	_, err := newClient(m.URL)
-	return err
+	return nil
 }
 
 // CheckCredentials logs in to Planka and out again. Used to fail fast before the async migration is queued.
 func (m *Migrator) CheckCredentials() error {
-	c, err := m.connect()
+	ctx, cancel := context.WithTimeout(context.Background(), credentialCheckTimeout)
+	defer cancel()
+
+	c, err := m.connect(ctx)
 	if err != nil {
 		return err
 	}
-	c.logout()
+	c.logout(ctx)
 	return nil
 }
 
-func (m *Migrator) connect() (*client, error) {
+func (m *Migrator) connect(ctx context.Context) (*client, error) {
 	if err := m.validate(); err != nil {
 		return nil, err
 	}
@@ -70,7 +73,7 @@ func (m *Migrator) connect() (*client, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := c.login(m.Token, m.Username, m.Password); err != nil {
+	if err := c.login(ctx, m.Token, m.Username, m.Password); err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -80,11 +83,12 @@ func (m *Migrator) connect() (*client, error) {
 func (m *Migrator) Migrate(u *user.User) error {
 	log.Debugf("[Planka Migration] Starting migration for user %d", u.ID)
 
-	c, err := m.connect()
+	// the async migration is not bound by a request deadline, the client's own timeout applies
+	c, err := m.connect(context.Background())
 	if err != nil {
 		return err
 	}
-	defer c.logout()
+	defer c.logout(context.Background())
 
 	data, err := fetchAll(c)
 	if err != nil {

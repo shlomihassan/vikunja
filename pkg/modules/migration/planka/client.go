@@ -22,7 +22,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -39,8 +38,9 @@ import (
 // maxResponseBytes caps how much json a planka instance can make us buffer.
 const maxResponseBytes = 64 << 20
 
-// credentialProbeTimeout bounds the login requests: they run inside an http handler and are not retried.
-const credentialProbeTimeout = 10 * time.Second
+// credentialCheckTimeout bounds login, the me probes and logout together: they run inside an http
+// handler and are not retried, so the whole check gets one deadline instead of one per request.
+const credentialCheckTimeout = 15 * time.Second
 
 // client talks to a Planka v2 instance. Exactly one of apiKey / jwt is set after login.
 type client struct {
@@ -72,17 +72,7 @@ func newClient(rawURL string) (*client, error) {
 	u.Path = strings.TrimRight(u.Path, "/")
 
 	hc := utils.NewSSRFSafeHTTPClient()
-	// go replays X-Api-Key and the login body on redirects, so never follow one to another host
-	host := u.Host
-	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if req.URL.Host != host {
-			return errors.New("planka redirected to another host, refusing to follow")
-		}
-		if len(via) >= 10 {
-			return errors.New("too many redirects")
-		}
-		return nil
-	}
+	hc.CheckRedirect = redirectPolicy(u.Host, u.Scheme)
 
 	return &client{
 		baseURL: u.String(),
@@ -90,26 +80,43 @@ func newClient(rawURL string) (*client, error) {
 	}, nil
 }
 
+// redirectPolicy keeps credentials on the origin: go replays X-Api-Key, the accessToken cookie and the
+// login body on redirects, so refuse another host and refuse dropping out of https.
+func redirectPolicy(host, scheme string) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if !strings.EqualFold(req.URL.Host, host) {
+			return errors.New("planka redirected to another host, refusing to follow")
+		}
+		if scheme == "https" && req.URL.Scheme != "https" {
+			return errors.New("planka redirected to a non-https url, refusing to follow")
+		}
+		if len(via) >= 10 {
+			return errors.New("too many redirects")
+		}
+		return nil
+	}
+}
+
 type plankaUserResponse struct {
 	Item plankaUser `json:"item"`
 }
 
 // login authenticates either with a token (API key or JWT) or with username + password.
-func (c *client) login(token, username, password string) error {
+func (c *client) login(ctx context.Context, token, username, password string) error {
 	if token != "" {
-		return c.loginWithToken(token)
+		return c.loginWithToken(ctx, token)
 	}
 	if username != "" && password != "" {
-		return c.loginWithPassword(username, password)
+		return c.loginWithPassword(ctx, username, password)
 	}
 	return &ErrInvalidConfig{}
 }
 
 // loginWithToken probes the token as API key first, then as Bearer JWT. Planka ignores
 // X-Api-Key when an Authorization header is present, so both must never be sent together.
-func (c *client) loginWithToken(token string) error {
+func (c *client) loginWithToken(ctx context.Context, token string) error {
 	c.apiKey, c.jwt = token, ""
-	me, status, err := c.probeMe()
+	me, status, err := c.probeMe(ctx)
 	if err != nil {
 		return err
 	}
@@ -118,7 +125,7 @@ func (c *client) loginWithToken(token string) error {
 	}
 
 	c.apiKey, c.jwt = "", token
-	me, status, err = c.probeMe()
+	me, status, err = c.probeMe(ctx)
 	if err != nil {
 		return err
 	}
@@ -130,7 +137,7 @@ func (c *client) loginWithToken(token string) error {
 	return &ErrInvalidCredentials{}
 }
 
-// acceptUser stores the authenticated user. An empty id means something other than Planka answered 200.
+// An empty id means something other than Planka answered 200.
 func (c *client) acceptUser(me *plankaUserResponse) error {
 	if me.Item.ID == "" {
 		return &ErrNoPlankaAtURL{Reason: "/api/users/me returned no user"}
@@ -141,10 +148,7 @@ func (c *client) acceptUser(me *plankaUserResponse) error {
 
 // probeMe calls GET /api/users/me. Anything but 200 or 401 means there is no Planka api at the url.
 // It bypasses the retrying helper: this runs while the api request of the user is waiting.
-func (c *client) probeMe() (me *plankaUserResponse, status int, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), credentialProbeTimeout)
-	defer cancel()
-
+func (c *client) probeMe(ctx context.Context) (me *plankaUserResponse, status int, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/users/me", nil)
 	if err != nil {
 		return nil, 0, err
@@ -165,25 +169,14 @@ func (c *client) probeMe() (me *plankaUserResponse, status int, err error) {
 
 	me = &plankaUserResponse{}
 	if resp.StatusCode == http.StatusOK {
-		if err := decodeJSON(resp.Body, me); err != nil {
+		if err := migration.DecodeJSONLimited(resp.Body, me, maxResponseBytes); err != nil {
 			return nil, 0, &ErrNoPlankaAtURL{Reason: err.Error()}
 		}
 	}
 	return me, resp.StatusCode, nil
 }
 
-func decodeJSON(body io.Reader, out any) error {
-	limited := &io.LimitedReader{R: body, N: maxResponseBytes + 1}
-	if err := json.NewDecoder(limited).Decode(out); err != nil {
-		if limited.N <= 0 {
-			return errors.New("planka response was too large")
-		}
-		return err
-	}
-	return nil
-}
-
-func (c *client) loginWithPassword(username, password string) error {
+func (c *client) loginWithPassword(ctx context.Context, username, password string) error {
 	body, err := json.Marshal(map[string]string{
 		"emailOrUsername": username,
 		"password":        password,
@@ -191,9 +184,6 @@ func (c *client) loginWithPassword(username, password string) error {
 	if err != nil {
 		return err
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), credentialProbeTimeout)
-	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/access-tokens", bytes.NewReader(body))
 	if err != nil {
@@ -212,8 +202,12 @@ func (c *client) loginWithPassword(username, password string) error {
 		Item string `json:"item"`
 		Step string `json:"step"`
 	}
-	if err := decodeJSON(resp.Body, &result); err != nil && resp.StatusCode == http.StatusOK {
+	if err := migration.DecodeJSONLimited(resp.Body, &result, maxResponseBytes); err != nil && resp.StatusCode == http.StatusOK {
 		return fmt.Errorf("could not decode planka login response: %w", err)
+	}
+
+	if result.Step == "verify-totp" {
+		return &ErrTOTPRequired{}
 	}
 
 	switch resp.StatusCode {
@@ -221,12 +215,7 @@ func (c *client) loginWithPassword(username, password string) error {
 		if result.Item == "" {
 			return &ErrInvalidCredentials{}
 		}
-	case http.StatusUnauthorized:
-		return &ErrInvalidCredentials{}
-	case http.StatusForbidden:
-		if result.Step == "verify-totp" {
-			return &ErrTOTPRequired{}
-		}
+	case http.StatusUnauthorized, http.StatusForbidden:
 		return &ErrInvalidCredentials{}
 	default:
 		return &ErrNoPlankaAtURL{Reason: fmt.Sprintf("status %d for /api/access-tokens", resp.StatusCode)}
@@ -234,7 +223,7 @@ func (c *client) loginWithPassword(username, password string) error {
 
 	c.apiKey, c.jwt, c.ownsJWT = "", result.Item, true
 
-	me, status, err := c.probeMe()
+	me, status, err := c.probeMe(ctx)
 	if err != nil {
 		return err
 	}
@@ -245,11 +234,11 @@ func (c *client) loginWithPassword(username, password string) error {
 }
 
 // logout deletes the session created by loginWithPassword. Best effort.
-func (c *client) logout() {
+func (c *client) logout(ctx context.Context) {
 	if !c.ownsJWT || c.jwt == "" {
 		return
 	}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodDelete, c.baseURL+"/api/access-tokens/me", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.baseURL+"/api/access-tokens/me", nil)
 	if err != nil {
 		return
 	}
@@ -292,7 +281,7 @@ func (c *client) getRaw(path string, query url.Values, out any) (int, error) {
 		u += "?" + query.Encode()
 	}
 
-	resp, err := migration.DoGetWithHeaders(u, c.apiHeaders())
+	resp, err := migration.DoGetWithClient(c.hc, u, c.apiHeaders())
 	if err != nil {
 		return 0, fmt.Errorf("planka request %s failed: %w", path, err)
 	}
@@ -301,7 +290,7 @@ func (c *client) getRaw(path string, query url.Values, out any) (int, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return resp.StatusCode, nil
 	}
-	if err := decodeJSON(resp.Body, out); err != nil {
+	if err := migration.DecodeJSONLimited(resp.Body, out, maxResponseBytes); err != nil {
 		return resp.StatusCode, fmt.Errorf("could not decode planka response for %s: %w", path, err)
 	}
 	return resp.StatusCode, nil
@@ -329,5 +318,5 @@ func maxAttachmentSize() int64 {
 // download fetches a file attachment, capped at files.maxsize.
 func (c *client) download(attachmentID, filename string) (*bytes.Buffer, error) {
 	u := c.baseURL + "/attachments/" + url.PathEscape(attachmentID) + "/download/" + url.PathEscape(filename)
-	return migration.DownloadFileWithHeadersLimited(u, c.downloadHeaders(), maxAttachmentSize())
+	return migration.DownloadFileWithHeadersLimited(c.hc, u, c.downloadHeaders(), maxAttachmentSize())
 }
