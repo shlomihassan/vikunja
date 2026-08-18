@@ -40,8 +40,7 @@ func TestProjectCanWritePseudoProject(t *testing.T) {
 		assert.False(t, can)
 	})
 
-	// Saved filter 1 is owned by user 1, writing to its collection must still be denied instead of
-	// failing with ErrProjectDoesNotExist.
+	// Even owning the filter must not bypass the write-denied rule for its pseudo project.
 	t.Run("saved filter owned by the user", func(t *testing.T) {
 		can, err := (&Project{ID: getProjectIDFromSavedFilterID(1)}).CanWrite(s, u)
 		require.NoError(t, err)

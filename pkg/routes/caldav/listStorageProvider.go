@@ -709,7 +709,6 @@ func (vcls *VikunjaCaldavProjectStorage) DeleteResource(_ string) error {
 		return nil
 	}
 
-	// Check the permissions
 	canDelete, err := vcls.task.CanDelete(s, vcls.user)
 	if err != nil {
 		_ = s.Rollback()
@@ -721,7 +720,6 @@ func (vcls *VikunjaCaldavProjectStorage) DeleteResource(_ string) error {
 		return errs.ForbiddenError
 	}
 
-	// Delete it
 	err = vcls.task.Delete(s, vcls.user)
 	if err != nil {
 		_ = s.Rollback()

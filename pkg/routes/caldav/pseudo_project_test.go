@@ -46,9 +46,7 @@ const foreignFilterProjectID = -2
 var caldavFilterUser = &user.User{ID: 15, Username: "user15"}
 var caldavOtherUser = &user.User{ID: 1, Username: "user1"}
 
-// createSavedFilter creates a saved filter through the model - a raw insert would skip
-// the default views TaskCollection.ReadAll branches on - and returns the pseudo project
-// ID it is addressed by over CalDAV.
+// Goes through the model instead of a raw insert, which would skip the default views TaskCollection.ReadAll branches on.
 func createSavedFilter(t *testing.T, u *user.User, filter string) int64 {
 	t.Helper()
 
@@ -90,7 +88,6 @@ func TestSavedFilterCollection_ChildHrefs(t *testing.T) {
 
 	resources, err := filterStorage(pseudoID).GetResources(rpath, true)
 	require.NoError(t, err)
-	// The collection itself plus one child per task the filter matches.
 	require.Len(t, resources, caldavFilterTaskCount+1)
 
 	// resources[0] is the collection itself; caldav-go strips its trailing slash.
