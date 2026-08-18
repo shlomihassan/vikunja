@@ -27,7 +27,9 @@ import (
 	"testing"
 	"time"
 
+	"code.vikunja.io/api/pkg/db"
 	"code.vikunja.io/api/pkg/models"
+	"code.vikunja.io/api/pkg/user"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -284,4 +286,23 @@ func TestConvertPlankaToVikunja(t *testing.T) {
 
 func indexOf(s, sub string) int {
 	return bytes.Index([]byte(s), []byte(sub))
+}
+
+func TestMigrate(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	srv := fixtureServer(t)
+	u := &user.User{ID: 1}
+
+	m := &Migrator{URL: srv.URL + "/api/", Token: "key"}
+	require.NoError(t, m.Migrate(u))
+
+	db.AssertExists(t, "projects", map[string]interface{}{"title": "Multi Board Project", "owner_id": u.ID}, false)
+	db.AssertExists(t, "projects", map[string]interface{}{"title": "Board A", "owner_id": u.ID}, false)
+	db.AssertExists(t, "projects", map[string]interface{}{"title": "Single Board Project", "owner_id": u.ID}, false)
+	db.AssertExists(t, "tasks", map[string]interface{}{"title": "First card", "created_by_id": u.ID, "done": false}, false)
+	db.AssertExists(t, "tasks", map[string]interface{}{"title": "Archived card", "created_by_id": u.ID, "done": true}, false)
+	db.AssertExists(t, "buckets", map[string]interface{}{"title": "Archive", "created_by_id": u.ID}, false)
+	db.AssertExists(t, "labels", map[string]interface{}{"title": "Bug", "hex_color": "e83855", "created_by_id": u.ID}, false)
+	db.AssertExists(t, "task_comments", map[string]interface{}{"author_id": u.ID}, false)
+	db.AssertExists(t, "files", map[string]interface{}{"name": "cover.png", "created_by_id": u.ID}, false)
 }
