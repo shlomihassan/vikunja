@@ -114,7 +114,7 @@ func (vcls *VikunjaCaldavProjectStorage) GetResources(rpath string, withChildren
 						task:         &vcls.project.Tasks[i].Task,
 						isCollection: false,
 					}
-					addTaskResource(&vcls.project.Tasks[i].Task, &taskResource, &resources)
+					addTaskResource(vcls.project.ID, &vcls.project.Tasks[i].Task, &taskResource, &resources)
 				}
 			}
 			return resources, nil
@@ -219,21 +219,40 @@ func (vcls *VikunjaCaldavProjectStorage) GetResourcesByList(rpaths []string) (re
 		_ = s.Rollback()
 		return
 	}
-	err = s.Commit()
-	if err != nil {
-		return
-	}
 
+	var pseudoTaskIDs map[int64]bool
 	for _, t := range tasks {
-		// Closes the URL-path leak for calendar-multiget REPORTs
-		// (GHSA-48ch-p4gq-x46x).
-		if urlProjectID, ok := uidURLProjects[t.UID]; ok && urlProjectID != t.ProjectID {
+		urlProjectID, ok := uidURLProjects[t.UID]
+		if !ok {
 			continue
+		}
+		// Closes the URL-path leak for calendar-multiget REPORTs
+		// (GHSA-48ch-p4gq-x46x). A pseudo collection serves tasks from other
+		// projects by design, so it is checked by membership instead.
+		if urlProjectID != t.ProjectID {
+			if !isPseudoProject(urlProjectID) || vcls.project == nil || urlProjectID != vcls.project.ID {
+				continue
+			}
+			if pseudoTaskIDs == nil {
+				pseudoTaskIDs, err = pseudoProjectTaskIDs(s, vcls.user, vcls.project.ID)
+				if err != nil {
+					_ = s.Rollback()
+					return nil, err
+				}
+			}
+			if !pseudoTaskIDs[t.ID] {
+				continue
+			}
 		}
 		rr := VikunjaProjectResourceAdapter{
 			task: t,
 		}
-		addTaskResource(t, &rr, &resources)
+		addTaskResource(urlProjectID, t, &rr, &resources)
+	}
+
+	err = s.Commit()
+	if err != nil {
+		return nil, err
 	}
 
 	return
@@ -253,7 +272,7 @@ func (vcls *VikunjaCaldavProjectStorage) GetResourcesByFilters(rpath string, _ *
 				task:         &vcls.project.Tasks[i].Task,
 				isCollection: false,
 			}
-			r := data.NewResource(getTaskURL(&vcls.project.Tasks[i].Task), &rr)
+			r := data.NewResource(taskURL(vcls.project.ID, &vcls.project.Tasks[i].Task), &rr)
 			r.Name = vcls.project.Tasks[i].Title
 			resources = append(resources, r)
 		}
@@ -272,16 +291,49 @@ func (vcls *VikunjaCaldavProjectStorage) GetResourcesByFilters(rpath string, _ *
 	// return vcls.GetResources(rpath, false)
 }
 
+// isPseudoProject reports whether a project ID addresses a virtual collection -
+// favorites (-1) or a saved filter (<= -2) - instead of a real project row.
+func isPseudoProject(projectID int64) bool {
+	return projectID < 0
+}
+
 // isWritableCollection reports whether tasks can be created in or moved to a
-// collection. Only real projects can: the home-set root (0) holds no tasks and the
-// pseudo collections favorites (-1) and saved filters (<= -2) merely aggregate tasks
-// that live elsewhere.
+// collection. Only real projects can: the home-set root (0) holds no tasks and
+// pseudo collections merely aggregate tasks that live elsewhere.
 func isWritableCollection(projectID int64) bool {
 	return projectID > 0
 }
 
-func getTaskURL(task *models.Task) string {
-	return ProjectBasePath + "/" + strconv.FormatInt(task.ProjectID, 10) + `/` + task.UID + `.ics`
+// taskURL builds the href of a task inside the collection it was requested through.
+// Pseudo collections aggregate tasks from real projects, but WebDAV expects every
+// Depth: 1 child to live under the collection's own URI, so their hrefs stay on the
+// pseudo path rather than pointing at the task's real project.
+func taskURL(collectionProjectID int64, task *models.Task) string {
+	projectID := task.ProjectID
+	if isPseudoProject(collectionProjectID) {
+		projectID = collectionProjectID
+	}
+	return ProjectBasePath + "/" + strconv.FormatInt(projectID, 10) + `/` + task.UID + `.ics`
+}
+
+// pseudoProjectTaskIDs resolves which tasks a pseudo collection currently contains.
+// Reads through a pseudo path can't compare project IDs, so membership here is what
+// keeps GHSA-48ch-p4gq-x46x closed for them.
+func pseudoProjectTaskIDs(s *xorm.Session, u *user2.User, projectID int64) (map[int64]bool, error) {
+	tc := models.TaskCollection{ProjectID: projectID}
+	iface, _, _, err := tc.ReadAll(s, u, "", 0, -1)
+	if err != nil {
+		return nil, err
+	}
+	tasks, ok := iface.([]*models.Task)
+	if !ok {
+		return map[int64]bool{}, nil
+	}
+	ids := make(map[int64]bool, len(tasks))
+	for _, t := range tasks {
+		ids[t.ID] = true
+	}
+	return ids, nil
 }
 
 // GetResource fetches a single resource
@@ -302,21 +354,38 @@ func (vcls *VikunjaCaldavProjectStorage) GetResource(rpath string) (*data.Resour
 			}
 			return nil, false, err
 		}
+
+		if len(tasks) < 1 {
+			_ = s.Rollback()
+			return nil, false, errs.ResourceNotFoundError
+		}
+		task := tasks[0]
+
+		// Reject reads where the URL project (set by TaskHandler in handler.go
+		// from the :project param) doesn't match the task's real project
+		// (GHSA-48ch-p4gq-x46x). A pseudo collection serves tasks from other
+		// projects by design, so it is checked by membership instead.
+		if vcls.project != nil && vcls.project.ID != 0 && task.ProjectID != vcls.project.ID {
+			inCollection := false
+			if isPseudoProject(vcls.project.ID) {
+				ids, err := pseudoProjectTaskIDs(s, vcls.user, vcls.project.ID)
+				if err != nil {
+					_ = s.Rollback()
+					return nil, false, err
+				}
+				inCollection = ids[task.ID]
+			}
+			if !inCollection {
+				_ = s.Rollback()
+				return nil, false, errs.ResourceNotFoundError
+			}
+		}
+
 		if err := s.Commit(); err != nil {
 			return nil, false, err
 		}
 
-		if len(tasks) < 1 {
-			return nil, false, errs.ResourceNotFoundError
-		}
-		vcls.task = tasks[0]
-
-		// Reject reads where the URL project (set by TaskHandler in handler.go
-		// from the :project param) doesn't match the task's real project
-		// (GHSA-48ch-p4gq-x46x).
-		if vcls.project != nil && vcls.project.ID != 0 && vcls.task.ProjectID != vcls.project.ID {
-			return nil, false, errs.ResourceNotFoundError
-		}
+		vcls.task = task
 
 		if updated.Unix() > 0 {
 			vcls.task.Updated = updated
@@ -955,8 +1024,8 @@ func (vcls *VikunjaCaldavProjectStorage) getProjectRessource(isCollection bool) 
 	return
 }
 
-func addTaskResource(task *models.Task, rr *VikunjaProjectResourceAdapter, resources *[]data.Resource) {
-	taskResourceInstance := data.NewResource(getTaskURL(task), rr)
+func addTaskResource(collectionProjectID int64, task *models.Task, rr *VikunjaProjectResourceAdapter, resources *[]data.Resource) {
+	taskResourceInstance := data.NewResource(taskURL(collectionProjectID, task), rr)
 	taskResourceInstance.Name = task.Title
 	*resources = append(*resources, taskResourceInstance)
 }
