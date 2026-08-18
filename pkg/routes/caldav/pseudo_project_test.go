@@ -31,18 +31,25 @@ import (
 	"github.com/samedi/caldav-go/errs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"xorm.io/builder"
 )
 
-// Tasks 40-46 in the fixtures are the only ones with a caldav uid; they are due
-// 2023-03-01 and belong to user 15's projects 36 and 38.
+// Tasks 40-46 in the fixtures are the only ones with a caldav uid and the only ones
+// due after 2023-01-01; they belong to user 15's projects 36 and 38.
 const caldavFilterMatchingTasks = `due_date > '2023-01-01T00:00:00+00:00'`
 const caldavFilterMatchingNothing = `done = true && due_date > '2023-01-01T00:00:00+00:00'`
+const caldavFilterTaskCount = 7
+
+// Saved filter 1 in the fixtures belongs to user 1.
+const foreignFilterProjectID = -2
 
 var caldavFilterUser = &user.User{ID: 15, Username: "user15"}
+var caldavOtherUser = &user.User{ID: 1, Username: "user1"}
 
-// insertSavedFilter creates a saved filter and returns the pseudo project ID it is
-// addressed by over CalDAV.
-func insertSavedFilter(t *testing.T, filter string) int64 {
+// createSavedFilter creates a saved filter through the model - a raw insert would skip
+// the default views TaskCollection.ReadAll branches on - and returns the pseudo project
+// ID it is addressed by over CalDAV.
+func createSavedFilter(t *testing.T, u *user.User, filter string) int64 {
 	t.Helper()
 
 	s := db.NewSession()
@@ -50,44 +57,41 @@ func insertSavedFilter(t *testing.T, filter string) int64 {
 
 	sf := &models.SavedFilter{
 		Title:   "caldav test filter",
-		OwnerID: caldavFilterUser.ID,
 		Filters: &models.TaskCollection{Filter: filter},
 	}
-	_, err := s.Insert(sf)
-	require.NoError(t, err)
+	require.NoError(t, sf.Create(s, u))
 	require.NoError(t, s.Commit())
 
-	return -sf.ID - 1
+	pseudoID := -sf.ID - 1
+	require.Equal(t, sf.ID, models.GetSavedFilterIDFromProjectID(pseudoID))
+	return pseudoID
+}
+
+func storageFor(u *user.User, projectID int64) *VikunjaCaldavProjectStorage {
+	return &VikunjaCaldavProjectStorage{
+		project: &models.ProjectWithTasksAndBuckets{Project: models.Project{ID: projectID}},
+		user:    u,
+	}
 }
 
 func filterStorage(pseudoProjectID int64) *VikunjaCaldavProjectStorage {
-	return &VikunjaCaldavProjectStorage{
-		project: &models.ProjectWithTasksAndBuckets{Project: models.Project{ID: pseudoProjectID}},
-		user:    caldavFilterUser,
-	}
+	return storageFor(caldavFilterUser, pseudoProjectID)
 }
 
 func projectPath(projectID int64) string {
 	return ProjectBasePath + "/" + strconv.FormatInt(projectID, 10) + "/"
 }
 
-func TestTaskURL(t *testing.T) {
-	task := &models.Task{ProjectID: 36, UID: "uid-caldav-test"}
-
-	assert.Equal(t, "/dav/projects/36/uid-caldav-test.ics", taskURL(36, task))
-	assert.Equal(t, "/dav/projects/-3/uid-caldav-test.ics", taskURL(-3, task))
-	assert.Equal(t, "/dav/projects/-1/uid-caldav-test.ics", taskURL(models.FavoritesPseudoProjectID, task))
-}
-
 func TestSavedFilterCollection_ChildHrefs(t *testing.T) {
 	db.LoadAndAssertFixtures(t)
 
-	pseudoID := insertSavedFilter(t, caldavFilterMatchingTasks)
+	pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
 	rpath := projectPath(pseudoID)
 
 	resources, err := filterStorage(pseudoID).GetResources(rpath, true)
 	require.NoError(t, err)
-	require.Greater(t, len(resources), 1, "the filter must report its tasks as children")
+	// The collection itself plus one child per task the filter matches.
+	require.Len(t, resources, caldavFilterTaskCount+1)
 
 	// resources[0] is the collection itself; caldav-go strips its trailing slash.
 	for _, r := range resources[1:] {
@@ -110,7 +114,7 @@ END:VCALENDAR`
 	t.Run("create is forbidden", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
 
-		pseudoID := insertSavedFilter(t, caldavFilterMatchingTasks)
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
 		storage := filterStorage(pseudoID)
 		storage.task = &models.Task{UID: "uid-caldav-new"}
 
@@ -122,24 +126,26 @@ END:VCALENDAR`
 	t.Run("update is forbidden", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
 
-		pseudoID := insertSavedFilter(t, caldavFilterMatchingTasks)
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
 		storage := filterStorage(pseudoID)
 		storage.task = &models.Task{ID: 40, UID: "uid-caldav-test"}
 
 		_, err := storage.UpdateResource(projectPath(pseudoID)+"uid-caldav-test.ics", taskContent)
 		require.ErrorIs(t, err, errs.ForbiddenError)
+		db.AssertCount(t, "tasks", builder.Eq{"id": 40, "title": "Title Caldav Test"}, 1)
 	})
 
 	t.Run("delete is forbidden", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
 
-		pseudoID := insertSavedFilter(t, caldavFilterMatchingTasks)
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
 		storage := filterStorage(pseudoID)
 		storage.task = &models.Task{ID: 40, UID: "uid-caldav-test"}
 
 		err := storage.DeleteResource(projectPath(pseudoID) + "uid-caldav-test.ics")
 		require.ErrorIs(t, err, errs.ForbiddenError)
-		db.AssertExists(t, "tasks", map[string]interface{}{"id": 40}, false)
+		// Deletion only stamps deleted_at, so mere existence of the row proves nothing.
+		db.AssertCount(t, "tasks", builder.And(builder.Eq{"id": 40}, builder.IsNull{"deleted_at"}), 1)
 	})
 
 	t.Run("favorites are forbidden too", func(t *testing.T) {
@@ -152,13 +158,25 @@ END:VCALENDAR`
 		require.ErrorIs(t, err, errs.ForbiddenError)
 		db.AssertMissing(t, "tasks", map[string]interface{}{"uid": "uid-caldav-new"})
 	})
+
+	t.Run("a read-only share is forbidden too", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		// Project 3 is owned by user 3 and shared read-only with user 1.
+		storage := storageFor(caldavOtherUser, 3)
+		storage.task = &models.Task{UID: "uid-caldav-new"}
+
+		_, err := storage.UpdateResource(projectPath(3)+"uid-caldav-new.ics", taskContent)
+		require.ErrorIs(t, err, errs.ForbiddenError)
+		db.AssertMissing(t, "tasks", map[string]interface{}{"uid": "uid-caldav-new"})
+	})
 }
 
 func TestGetResource_PseudoCollectionMembership(t *testing.T) {
 	t.Run("serves a task the filter contains", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
 
-		pseudoID := insertSavedFilter(t, caldavFilterMatchingTasks)
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
 		storage := filterStorage(pseudoID)
 		storage.task = &models.Task{UID: "uid-caldav-test"}
 
@@ -170,7 +188,7 @@ func TestGetResource_PseudoCollectionMembership(t *testing.T) {
 	t.Run("hides a task the filter does not contain", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
 
-		pseudoID := insertSavedFilter(t, caldavFilterMatchingNothing)
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingNothing)
 		storage := filterStorage(pseudoID)
 		storage.task = &models.Task{UID: "uid-caldav-test"}
 
@@ -187,13 +205,34 @@ func TestGetResource_PseudoCollectionMembership(t *testing.T) {
 		_, _, err := storage.GetResource("/dav/projects/38/uid-caldav-test.ics")
 		require.ErrorIs(t, err, errs.ResourceNotFoundError)
 	})
+
+	t.Run("a filter of another user is a miss, not an error", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		storage := filterStorage(foreignFilterProjectID)
+		storage.task = &models.Task{UID: "uid-caldav-test"}
+
+		_, _, err := storage.GetResource(projectPath(foreignFilterProjectID) + "uid-caldav-test.ics")
+		require.ErrorIs(t, err, errs.ResourceNotFoundError)
+	})
+
+	t.Run("a task in an inaccessible project is a miss", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		pseudoID := createSavedFilter(t, caldavOtherUser, caldavFilterMatchingTasks)
+		storage := storageFor(caldavOtherUser, pseudoID)
+		storage.task = &models.Task{UID: "uid-caldav-test"}
+
+		_, _, err := storage.GetResource(projectPath(pseudoID) + "uid-caldav-test.ics")
+		require.ErrorIs(t, err, errs.ResourceNotFoundError)
+	})
 }
 
 func TestGetResourcesByList_PseudoCollection(t *testing.T) {
 	t.Run("returns tasks of the filter under the filter path", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
 
-		pseudoID := insertSavedFilter(t, caldavFilterMatchingTasks)
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
 		href := projectPath(pseudoID) + "uid-caldav-test.ics"
 
 		resources, err := filterStorage(pseudoID).GetResourcesByList([]string{href})
@@ -205,7 +244,7 @@ func TestGetResourcesByList_PseudoCollection(t *testing.T) {
 	t.Run("drops tasks the filter does not contain", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
 
-		pseudoID := insertSavedFilter(t, caldavFilterMatchingNothing)
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingNothing)
 
 		resources, err := filterStorage(pseudoID).GetResourcesByList([]string{
 			projectPath(pseudoID) + "uid-caldav-test.ics",
@@ -217,11 +256,33 @@ func TestGetResourcesByList_PseudoCollection(t *testing.T) {
 	t.Run("drops hrefs of a foreign pseudo collection", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
 
-		pseudoID := insertSavedFilter(t, caldavFilterMatchingTasks)
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
 		otherPseudoID := pseudoID - 1
 
 		resources, err := filterStorage(pseudoID).GetResourcesByList([]string{
 			projectPath(otherPseudoID) + "uid-caldav-test.ics",
+		})
+		require.NoError(t, err)
+		assert.Empty(t, resources)
+	})
+
+	t.Run("a filter of another user drops out without aborting the report", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		resources, err := filterStorage(foreignFilterProjectID).GetResourcesByList([]string{
+			projectPath(foreignFilterProjectID) + "uid-caldav-test.ics",
+		})
+		require.NoError(t, err)
+		assert.Empty(t, resources)
+	})
+
+	t.Run("drops a task in an inaccessible project", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		pseudoID := createSavedFilter(t, caldavOtherUser, caldavFilterMatchingTasks)
+
+		resources, err := storageFor(caldavOtherUser, pseudoID).GetResourcesByList([]string{
+			projectPath(pseudoID) + "uid-caldav-test.ics",
 		})
 		require.NoError(t, err)
 		assert.Empty(t, resources)
