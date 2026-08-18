@@ -67,18 +67,6 @@ func (err *ErrUnsupportedVersion) Error() string {
 	return "Only Planka v2 is supported"
 }
 
-// ErrCodeUnsupportedVersion holds the unique world-error code of this error
-const ErrCodeUnsupportedVersion = 14008
-
-// HTTPError holds the http error description
-func (err *ErrUnsupportedVersion) HTTPError() web.HTTPError {
-	return web.HTTPError{
-		HTTPCode: http.StatusBadRequest,
-		Code:     ErrCodeUnsupportedVersion,
-		Message:  "The Planka instance does not look like Planka v2. Only Planka v2 is supported.",
-	}
-}
-
 // ErrInvalidConfig is returned when the migration request misses the url or credentials.
 type ErrInvalidConfig struct{}
 

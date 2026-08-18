@@ -20,12 +20,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"code.vikunja.io/api/pkg/config"
+	"code.vikunja.io/api/pkg/files"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,6 +43,8 @@ type fakePlanka struct {
 	// loginJWT is returned by POST /api/access-tokens; totp makes login return the pending step.
 	loginJWT string
 	totp     bool
+	// fixtures maps a path to a testdata file served for the first page of that path.
+	fixtures map[string]string
 
 	mu       sync.Mutex
 	requests []*http.Request
@@ -106,39 +111,68 @@ func (f *fakePlanka) handler() http.Handler {
 		case "/api/users/me":
 			_, _ = w.Write([]byte(`{"item":{"id":"1","name":"Me","username":"me"},"included":{}}`))
 		case "/api/cards/42/comments":
-			// 50 items on the first page, 1 on the second
-			before := r.URL.Query().Get("beforeId")
-			if before == "" {
+			// 50 items on the first page, 1 on the second, none on the third
+			switch before := r.URL.Query().Get("beforeId"); before {
+			case "":
 				items := []string{}
 				for i := 100; i > 50; i-- {
 					items = append(items, `{"id":"`+strconv.Itoa(i)+`","text":"c`+strconv.Itoa(i)+`","cardId":"42","userId":"1"}`)
 				}
 				_, _ = w.Write([]byte(`{"items":[` + strings.Join(items, ",") + `],"included":{"users":[]}}`))
-				return
+			case "51":
+				_, _ = w.Write([]byte(`{"items":[{"id":"50","text":"c50","cardId":"42","userId":"1"}],"included":{"users":[]}}`))
+			default:
+				assert.Equal(f.t, "50", before)
+				_, _ = w.Write([]byte(`{"items":[],"included":{"users":[]}}`))
 			}
-			assert.Equal(f.t, "51", before)
-			_, _ = w.Write([]byte(`{"items":[{"id":"50","text":"c50","cardId":"42","userId":"1"}],"included":{"users":[]}}`))
 		case "/api/lists/77/cards":
 			q := r.URL.Query()
-			if q.Get("before[id]") == "" {
+			switch q.Get("before[id]") {
+			case "":
 				items := []string{}
 				for i := 100; i > 50; i-- {
 					items = append(items, `{"id":"`+strconv.Itoa(i)+`","name":"c`+strconv.Itoa(i)+`","listId":"77","listChangedAt":"2024-01-0`+strconv.Itoa(i%9+1)+`T00:00:00.000Z"}`)
 				}
 				_, _ = w.Write([]byte(`{"items":[` + strings.Join(items, ",") + `],"included":{"users":[],"cardLabels":[{"cardId":"51","labelId":"1"}]}}`))
-				return
+			case "51":
+				assert.Equal(f.t, "2024-01-07T00:00:00Z", q.Get("before[listChangedAt]"))
+				_, _ = w.Write([]byte(`{"items":[{"id":"50","name":"c50","listId":"77","listChangedAt":null}],"included":{"users":[],"cardLabels":[{"cardId":"50","labelId":"1"}]}}`))
+			default:
+				assert.Equal(f.t, "50", q.Get("before[id]"))
+				assert.False(f.t, q.Has("before[listChangedAt]"), "a card without listChangedAt is paged by id only")
+				_, _ = w.Write([]byte(`{"items":[],"included":{}}`))
 			}
-			assert.Equal(f.t, "51", q.Get("before[id]"))
-			assert.Equal(f.t, "2024-01-07T00:00:00Z", q.Get("before[listChangedAt]"))
-			_, _ = w.Write([]byte(`{"items":[{"id":"50","name":"c50","listId":"77","listChangedAt":"2024-01-01T00:00:00.000Z"}],"included":{"users":[],"cardLabels":[{"cardId":"50","labelId":"1"}]}}`))
 		case "/attachments/7/download/big.bin":
 			_, _ = w.Write(make([]byte, 3*1024*1024))
 		case "/attachments/8/download/small.bin":
 			_, _ = w.Write([]byte("hello"))
+		case "/attachments/3000/download/cover.png":
+			_, _ = w.Write([]byte("PNG!"))
 		default:
-			w.WriteHeader(http.StatusNotFound)
+			f.serveFixture(w, r)
 		}
 	})
+}
+
+// serveFixture answers with a testdata file. Every fixture is a single page, so paged requests get nothing.
+func (f *fakePlanka) serveFixture(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if q.Has("before[id]") || q.Has("beforeId") {
+		_, _ = w.Write([]byte(`{"items":[],"included":{}}`))
+		return
+	}
+
+	name, has := f.fixtures[r.URL.Path]
+	if !has {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	content, err := os.ReadFile(filepath.Join("testdata", name))
+	if !assert.NoError(f.t, err) {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write(content)
 }
 
 func newFake(t *testing.T) (*fakePlanka, *httptest.Server) {
@@ -177,11 +211,69 @@ func TestNewClientNormalisesURL(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "https://example.com/planka", c.baseURL)
 
-	for _, in := range []string{"", "planka.example.com", "ftp://planka.example.com", "https://"} {
+	c, err = newClient("https://alice:hunter2@planka.example.com/api")
+	require.NoError(t, err)
+	assert.Equal(t, "https://planka.example.com", c.baseURL, "userinfo is stripped")
+
+	_, err = newClient("")
+	var errInvalid *ErrInvalidConfig
+	require.ErrorAs(t, err, &errInvalid)
+
+	for _, in := range []string{"planka.example.com", "127.0.0.1:3999", "ftp://planka.example.com", "https://"} {
 		_, err := newClient(in)
-		var errInvalid *ErrInvalidConfig
-		assert.ErrorAs(t, err, &errInvalid, in)
+		var errNoPlanka *ErrNoPlankaAtURL
+		assert.ErrorAs(t, err, &errNoPlanka, in)
 	}
+}
+
+func TestClientDoesNotFollowCrossHostRedirects(t *testing.T) {
+	other, otherSrv := newFake(t)
+	other.validAPIKey = "key"
+	other.loginJWT = "jwt"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", otherSrv.URL+r.URL.Path)
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	var errNoPlanka *ErrNoPlankaAtURL
+	require.ErrorAs(t, c.login("key", "", ""), &errNoPlanka)
+	require.ErrorAs(t, c.login("", "user@example.com", "secret"), &errNoPlanka)
+	assert.Empty(t, other.requestsTo("/api/users/me"), "the api key must not be replayed on another host")
+	assert.Empty(t, other.requestsTo("/api/access-tokens"), "the password must not be replayed on another host")
+}
+
+func TestLoginRejectsEmptyUser(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/access-tokens" {
+			_, _ = w.Write([]byte(`{"item":"jwt"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	var errNoPlanka *ErrNoPlankaAtURL
+	require.ErrorAs(t, c.login("key", "", ""), &errNoPlanka)
+	require.ErrorAs(t, c.login("", "user@example.com", "secret"), &errNoPlanka)
+}
+
+func TestCheckCredentialsIsSSRFSafe(t *testing.T) {
+	f, srv := newFake(t)
+	f.validAPIKey = "key"
+
+	config.OutgoingRequestsAllowNonRoutableIPs.Set(false)
+	t.Cleanup(func() { config.OutgoingRequestsAllowNonRoutableIPs.Set(true) })
+
+	m := &Migrator{URL: srv.URL, Token: "key"}
+	var errNoPlanka *ErrNoPlankaAtURL
+	require.ErrorAs(t, m.CheckCredentials(), &errNoPlanka)
 }
 
 func TestLoginWithAPIKey(t *testing.T) {
@@ -320,7 +412,7 @@ func TestFetchCommentsPaginates(t *testing.T) {
 	require.Len(t, comments, 51)
 	assert.Equal(t, "50", comments[0].ID, "oldest first")
 	assert.Equal(t, "100", comments[50].ID)
-	assert.Len(t, f.requestsTo("/api/cards/42/comments"), 2)
+	assert.Len(t, f.requestsTo("/api/cards/42/comments"), 3)
 }
 
 func TestFetchArchivedCardsPaginates(t *testing.T) {
@@ -335,7 +427,7 @@ func TestFetchArchivedCardsPaginates(t *testing.T) {
 	require.NoError(t, fetchArchivedCards(c, "77", bd))
 	assert.Len(t, bd.Cards, 51)
 	assert.Len(t, bd.CardLabels, 2, "included data of every page is merged")
-	assert.Len(t, f.requestsTo("/api/lists/77/cards"), 2)
+	assert.Len(t, f.requestsTo("/api/lists/77/cards"), 3)
 }
 
 func TestDownloadCapsSize(t *testing.T) {
@@ -355,7 +447,8 @@ func TestDownloadCapsSize(t *testing.T) {
 	require.NoError(t, c.login("key", "", ""))
 
 	_, err = c.download("7", "big.bin")
-	require.ErrorIs(t, err, errAttachmentTooLarge, "got %v", err)
+	var errTooLarge files.ErrFileIsTooLarge
+	require.ErrorAs(t, err, &errTooLarge, "got %v", err)
 
 	buf, err := c.download("8", "small.bin")
 	require.NoError(t, err)

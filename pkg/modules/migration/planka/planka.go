@@ -33,15 +33,7 @@ type Migrator struct {
 	Password string `json:"password"`
 }
 
-// Name is used to get the name of the planka migration - we're using the docs here to annotate the status route.
-// @Summary Get migration status
-// @Description Returns if the current user already did the migation or not. This is useful to show a confirmation message in the frontend if the user is trying to do the same migration again.
-// @tags migration
-// @Produce json
-// @Security JWTKeyAuth
-// @Success 200 {object} migration.Status "The migration status"
-// @Failure 500 {object} models.Message "Internal server error"
-// @Router /migration/planka/status [get]
+// Name is the name of the planka migration.
 func (m *Migrator) Name() string {
 	return "planka"
 }
@@ -51,8 +43,8 @@ func (m *Migrator) AuthURL() string {
 	return ""
 }
 
-// Validate checks the request payload without talking to Planka.
-func (m *Migrator) Validate() error {
+// validate checks the request payload without talking to Planka.
+func (m *Migrator) validate() error {
 	if m.URL == "" || (m.Token == "" && (m.Username == "" || m.Password == "")) {
 		return &ErrInvalidConfig{}
 	}
@@ -71,7 +63,7 @@ func (m *Migrator) CheckCredentials() error {
 }
 
 func (m *Migrator) connect() (*client, error) {
-	if err := m.Validate(); err != nil {
+	if err := m.validate(); err != nil {
 		return nil, err
 	}
 	c, err := newClient(m.URL)
@@ -84,17 +76,7 @@ func (m *Migrator) connect() (*client, error) {
 	return c, nil
 }
 
-// Migrate gets all projects, boards and cards from planka for a user and puts them into vikunja
-// @Summary Migrate all projects, boards and cards from planka
-// @Description Migrates all projects, boards, cards, labels, checklists, comments and attachments from a Planka v2 instance to vikunja.
-// @tags migration
-// @Accept json
-// @Produce json
-// @Security JWTKeyAuth
-// @Param migrationCode body planka.Migrator true "The planka url and either a token or username and password."
-// @Success 200 {object} models.Message "A message telling you everything was migrated successfully."
-// @Failure 500 {object} models.Message "Internal server error"
-// @Router /migration/planka/migrate [post]
+// Migrate gets all projects, boards and cards from planka for a user and puts them into vikunja.
 func (m *Migrator) Migrate(u *user.User) error {
 	log.Debugf("[Planka Migration] Starting migration for user %d", u.ID)
 

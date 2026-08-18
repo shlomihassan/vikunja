@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"code.vikunja.io/api/pkg/config"
 	"code.vikunja.io/api/pkg/log"
@@ -35,8 +36,11 @@ import (
 	"github.com/c2h5oh/datasize"
 )
 
-// errAttachmentTooLarge is returned by download when the file exceeds files.maxsize.
-var errAttachmentTooLarge = errors.New("attachment exceeds the configured maximum file size")
+// maxResponseBytes caps how much json a planka instance can make us buffer.
+const maxResponseBytes = 64 << 20
+
+// credentialProbeTimeout bounds the login requests: they run inside an http handler and are not retried.
+const credentialProbeTimeout = 10 * time.Second
 
 // client talks to a Planka v2 instance. Exactly one of apiKey / jwt is set after login.
 type client struct {
@@ -53,19 +57,37 @@ type client struct {
 // newClient normalises the url: trailing slashes and a trailing "/api" are stripped.
 func newClient(rawURL string) (*client, error) {
 	raw := strings.TrimSpace(rawURL)
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if raw == "" {
 		return nil, &ErrInvalidConfig{}
 	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, &ErrNoPlankaAtURL{Reason: "invalid url"}
+	}
+	// userinfo would end up in log lines and error messages
+	u.User = nil
 	u.RawQuery = ""
 	u.Fragment = ""
 	u.Path = strings.TrimRight(u.Path, "/")
 	u.Path = strings.TrimSuffix(u.Path, "/api")
 	u.Path = strings.TrimRight(u.Path, "/")
 
+	hc := utils.NewSSRFSafeHTTPClient()
+	// go replays X-Api-Key and the login body on redirects, so never follow one to another host
+	host := u.Host
+	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Host != host {
+			return errors.New("planka redirected to another host, refusing to follow")
+		}
+		if len(via) >= 10 {
+			return errors.New("too many redirects")
+		}
+		return nil
+	}
+
 	return &client{
 		baseURL: u.String(),
-		hc:      utils.NewSSRFSafeHTTPClient(),
+		hc:      hc,
 	}, nil
 }
 
@@ -93,8 +115,7 @@ func (c *client) loginWithToken(token string) error {
 		return err
 	}
 	if status == http.StatusOK {
-		c.currentUserID = me.Item.ID
-		return nil
+		return c.acceptUser(me)
 	}
 
 	c.apiKey, c.jwt = "", token
@@ -103,25 +124,65 @@ func (c *client) loginWithToken(token string) error {
 		return err
 	}
 	if status == http.StatusOK {
-		c.currentUserID = me.Item.ID
-		return nil
+		return c.acceptUser(me)
 	}
 
 	c.apiKey, c.jwt = "", ""
 	return &ErrInvalidCredentials{}
 }
 
+// acceptUser stores the authenticated user. An empty id means something other than Planka answered 200.
+func (c *client) acceptUser(me *plankaUserResponse) error {
+	if me.Item.ID == "" {
+		return &ErrNoPlankaAtURL{Reason: "/api/users/me returned no user"}
+	}
+	c.currentUserID = me.Item.ID
+	return nil
+}
+
 // probeMe calls GET /api/users/me. Anything but 200 or 401 means there is no Planka api at the url.
+// It bypasses the retrying helper: this runs while the api request of the user is waiting.
 func (c *client) probeMe() (me *plankaUserResponse, status int, err error) {
-	me = &plankaUserResponse{}
-	status, err = c.getRaw("/api/users/me", nil, me)
+	ctx, cancel := context.WithTimeout(context.Background(), credentialProbeTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/users/me", nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	for key, value := range c.apiHeaders() {
+		req.Header.Set(key, value)
+	}
+
+	resp, err := c.hc.Do(req) //nolint:gosec // SSRF protection is handled by the SSRF-safe client
 	if err != nil {
 		return nil, 0, &ErrNoPlankaAtURL{Reason: err.Error()}
 	}
-	if status != http.StatusOK && status != http.StatusUnauthorized {
-		return nil, 0, &ErrNoPlankaAtURL{Reason: fmt.Sprintf("status %d for /api/users/me", status)}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusUnauthorized {
+		return nil, 0, &ErrNoPlankaAtURL{Reason: fmt.Sprintf("status %d for /api/users/me", resp.StatusCode)}
 	}
-	return me, status, nil
+
+	me = &plankaUserResponse{}
+	if resp.StatusCode == http.StatusOK {
+		if err := decodeJSON(resp.Body, me); err != nil {
+			return nil, 0, &ErrNoPlankaAtURL{Reason: err.Error()}
+		}
+	}
+	return me, resp.StatusCode, nil
+}
+
+// decodeJSON decodes a response body, refusing to buffer more than maxResponseBytes.
+func decodeJSON(body io.Reader, out any) error {
+	limited := &io.LimitedReader{R: body, N: maxResponseBytes + 1}
+	if err := json.NewDecoder(limited).Decode(out); err != nil {
+		if limited.N <= 0 {
+			return errors.New("planka response was too large")
+		}
+		return err
+	}
+	return nil
 }
 
 func (c *client) loginWithPassword(username, password string) error {
@@ -133,7 +194,10 @@ func (c *client) loginWithPassword(username, password string) error {
 		return err
 	}
 
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, c.baseURL+"/api/access-tokens", bytes.NewReader(body))
+	ctx, cancel := context.WithTimeout(context.Background(), credentialProbeTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/access-tokens", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -147,11 +211,10 @@ func (c *client) loginWithPassword(username, password string) error {
 	defer resp.Body.Close()
 
 	var result struct {
-		Item    string `json:"item"`
-		Step    string `json:"step"`
-		Message string `json:"message"`
+		Item string `json:"item"`
+		Step string `json:"step"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil && resp.StatusCode == http.StatusOK {
+	if err := decodeJSON(resp.Body, &result); err != nil && resp.StatusCode == http.StatusOK {
 		return fmt.Errorf("could not decode planka login response: %w", err)
 	}
 
@@ -166,7 +229,7 @@ func (c *client) loginWithPassword(username, password string) error {
 		if result.Step == "verify-totp" {
 			return &ErrTOTPRequired{}
 		}
-		return fmt.Errorf("planka refused the login: %s", result.Message)
+		return &ErrInvalidCredentials{}
 	default:
 		return &ErrNoPlankaAtURL{Reason: fmt.Sprintf("status %d for /api/access-tokens", resp.StatusCode)}
 	}
@@ -180,8 +243,7 @@ func (c *client) loginWithPassword(username, password string) error {
 	if status != http.StatusOK {
 		return &ErrInvalidCredentials{}
 	}
-	c.currentUserID = me.Item.ID
-	return nil
+	return c.acceptUser(me)
 }
 
 // logout deletes the session created by loginWithPassword. Best effort.
@@ -241,7 +303,7 @@ func (c *client) getRaw(path string, query url.Values, out any) (int, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return resp.StatusCode, nil
 	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+	if err := decodeJSON(resp.Body, out); err != nil {
 		return resp.StatusCode, fmt.Errorf("could not decode planka response for %s: %w", path, err)
 	}
 	return resp.StatusCode, nil
@@ -269,31 +331,5 @@ func maxAttachmentSize() int64 {
 // download fetches a file attachment, capped at files.maxsize.
 func (c *client) download(attachmentID, filename string) (*bytes.Buffer, error) {
 	u := c.baseURL + "/attachments/" + url.PathEscape(attachmentID) + "/download/" + url.PathEscape(filename)
-
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header = c.downloadHeaders()
-
-	resp, err := c.hc.Do(req) //nolint:gosec // SSRF protection is handled by the SSRF-safe client
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("planka returned status %d for attachment %s", resp.StatusCode, attachmentID)
-	}
-
-	limit := maxAttachmentSize()
-	buf := &bytes.Buffer{}
-	n, err := io.Copy(buf, io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if n > limit {
-		return nil, errAttachmentTooLarge
-	}
-	return buf, nil
+	return migration.DownloadFileWithHeadersLimited(u, c.downloadHeaders(), maxAttachmentSize())
 }
