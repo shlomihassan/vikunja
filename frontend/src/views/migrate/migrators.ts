@@ -6,7 +6,7 @@ import vikunjaFileIcon from './icons/vikunja-file.png?url'
 import tickTickIcon from './icons/ticktick.svg?url'
 import wekanIcon from './icons/wekan.png?url'
 import csvIcon from './icons/csv.svg?url'
-import plankaIcon from './icons/planka.png'
+import plankaIcon from './icons/planka.png?url'
 
 export interface Migrator {
 	id: string
