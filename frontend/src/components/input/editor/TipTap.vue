@@ -175,7 +175,7 @@
 </template>
 
 <script setup lang="ts">
-import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect} from 'vue'
+import {computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch, watchEffect} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {eventToShortcutString} from '@/helpers/shortcut'
 
@@ -203,6 +203,7 @@ import {TaskItemWithId} from './taskItemWithId'
 import {ListKeymapWithJoin} from './listKeymapWithJoin'
 import {BlockquoteWithCommentId} from './blockquoteWithCommentId'
 import {TaskLink} from './taskLink'
+import {taskLinkCurrentProjectIdKey} from './taskLinkContext'
 import HardBreak from '@tiptap/extension-hard-break'
 
 import Commands from './commands'
@@ -251,6 +252,8 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits(['save'])
+
+provide(taskLinkCurrentProjectIdKey, computed(() => props.mentionProjectId || undefined))
 
 const modelValue = defineModel<string>({ default: '' })
 
