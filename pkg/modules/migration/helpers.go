@@ -32,8 +32,20 @@ import (
 	"code.vikunja.io/api/pkg/utils"
 )
 
-// errorBodyLogLimit caps how much of an error response body ends up in logs and error messages.
-const errorBodyLogLimit = 4096
+const (
+	errorBodyLogLimit  = 4096
+	errorBodyReadLimit = 1 << 20
+)
+
+// ErrRedirectRefused is what a client's CheckRedirect policy returns when it refuses a redirect.
+var ErrRedirectRefused = fmt.Errorf("%w: redirect refused", utils.ErrDoNotRetry)
+
+func truncateForLog(body []byte) string {
+	if len(body) > errorBodyLogLimit {
+		return string(body[:errorBodyLogLimit])
+	}
+	return string(body)
+}
 
 // DownloadFile downloads a file and returns its contents
 func DownloadFile(url string) (buf *bytes.Buffer, err error) {
@@ -53,7 +65,6 @@ func DownloadFileWithHeaders(url string, headers http.Header) (buf *bytes.Buffer
 	return
 }
 
-// DownloadFileWithHeadersLimited downloads at most maxBytes with the given client (non-200 is an error).
 // Pass a client with a redirect policy when the headers carry credentials: go replays them across hosts.
 func DownloadFileWithHeadersLimited(hc *http.Client, url string, headers http.Header, maxBytes int64) (*bytes.Buffer, error) {
 	resp, err := getFile(hc, url, headers)
@@ -123,11 +134,11 @@ func DoGetWithClient(hc *http.Client, urlStr string, headers map[string]string) 
 
 		// Log 4xx errors for debugging
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
-			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyLogLimit))
+			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyReadLimit))
 			resp.Body.Close()
-			// Re-create the body so the caller can still read it
+			// Re-create the body, capped, so the caller can still decode it
 			resp.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
-			log.Debugf("[Migration] HTTP GET %s returned %d: %s", urlStr, resp.StatusCode, string(bodyBytes))
+			log.Debugf("[Migration] HTTP GET %s returned %d: %s", urlStr, resp.StatusCode, truncateForLog(bodyBytes))
 			return nil // Don't retry on 4xx
 		}
 
@@ -167,11 +178,11 @@ func DoPostWithHeaders(urlStr string, form url.Values, headers map[string]string
 
 		// Log 4xx errors for debugging
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
-			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyLogLimit))
+			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyReadLimit))
 			resp.Body.Close()
-			// Re-create the body so the caller can still read it
+			// Re-create the body, capped, so the caller can still decode it
 			resp.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
-			log.Debugf("[Migration] HTTP POST %s returned %d: %s", urlStr, resp.StatusCode, string(bodyBytes))
+			log.Debugf("[Migration] HTTP POST %s returned %d: %s", urlStr, resp.StatusCode, truncateForLog(bodyBytes))
 			return nil // Don't retry on 4xx
 		}
 
@@ -188,10 +199,8 @@ func DoPostWithHeaders(urlStr string, form url.Values, headers map[string]string
 	return resp, err
 }
 
-// ErrResponseTooLarge is returned by DecodeJSONLimited when the body exceeds the limit.
 var ErrResponseTooLarge = errors.New("response body was too large")
 
-// DecodeJSONLimited decodes json from body into out, failing when the body exceeds maxBytes.
 func DecodeJSONLimited(body io.Reader, out any, maxBytes int64) error {
 	limited := &io.LimitedReader{R: body, N: maxBytes + 1}
 	if err := json.NewDecoder(limited).Decode(out); err != nil {

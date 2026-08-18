@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -38,6 +37,8 @@ import (
 // maxResponseBytes caps how much json a planka instance can make us buffer.
 const maxResponseBytes = 64 << 20
 
+const maxRedirects = 10
+
 // One deadline for login + probes + logout: the check runs inside an http handler and is not retried.
 const credentialCheckTimeout = 15 * time.Second
 
@@ -50,6 +51,8 @@ type client struct {
 	// ownsJWT: the session was created by us via password login and must be deleted on logout.
 	ownsJWT       bool
 	currentUserID string
+	// downloadHC follows the redirect planka answers with when attachments live on object storage.
+	downloadHC *http.Client
 }
 
 // newClient normalises the url: trailing slashes and a trailing "/api" are stripped.
@@ -71,29 +74,64 @@ func newClient(rawURL string) (*client, error) {
 	u.Path = strings.TrimRight(u.Path, "/")
 
 	hc := utils.NewSSRFSafeHTTPClient()
-	hc.CheckRedirect = redirectPolicy(u.Host, u.Scheme)
+	hc.CheckRedirect = redirectPolicy(u)
+
+	downloadHC := utils.NewSSRFSafeHTTPClient()
+	downloadHC.CheckRedirect = downloadRedirectPolicy(u)
 
 	return &client{
-		baseURL: u.String(),
-		hc:      hc,
+		baseURL:    u.String(),
+		hc:         hc,
+		downloadHC: downloadHC,
 	}, nil
 }
 
 // redirectPolicy keeps credentials on the origin: go replays X-Api-Key, the accessToken cookie and the
 // login body on redirects, so refuse another host and refuse dropping out of https.
-func redirectPolicy(host, scheme string) func(*http.Request, []*http.Request) error {
+func redirectPolicy(origin *url.URL) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
-		if !strings.EqualFold(req.URL.Host, host) {
-			return errors.New("planka redirected to another host, refusing to follow")
+		if !sameHost(req.URL, origin) {
+			return fmt.Errorf("%w: planka redirected to another host", migration.ErrRedirectRefused)
 		}
-		if scheme == "https" && req.URL.Scheme != "https" {
-			return errors.New("planka redirected to a non-https url, refusing to follow")
+		return checkDowngradeAndHops(req, via, origin)
+	}
+}
+
+// downloadRedirectPolicy follows attachments to wherever they are stored, without the planka credentials:
+// go only drops Cookie and Authorization when the hostname changes, and never drops X-Api-Key.
+func downloadRedirectPolicy(origin *url.URL) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if err := checkDowngradeAndHops(req, via, origin); err != nil {
+			return err
 		}
-		if len(via) >= 10 {
-			return errors.New("too many redirects")
+		if !sameHost(req.URL, origin) {
+			req.Header.Del("X-Api-Key")
+			req.Header.Del("Cookie")
+			req.Header.Del("Authorization")
 		}
 		return nil
 	}
+}
+
+func checkDowngradeAndHops(req *http.Request, via []*http.Request, origin *url.URL) error {
+	if origin.Scheme == "https" && req.URL.Scheme != "https" {
+		return fmt.Errorf("%w: planka redirected to a non-https url", migration.ErrRedirectRefused)
+	}
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("%w: too many redirects", migration.ErrRedirectRefused)
+	}
+	return nil
+}
+
+func sameHost(a, b *url.URL) bool {
+	return strings.EqualFold(hostWithoutDefaultPort(a), hostWithoutDefaultPort(b))
+}
+
+func hostWithoutDefaultPort(u *url.URL) string {
+	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
+		return u.Hostname()
+	}
+	return u.Host
 }
 
 type plankaUserResponse struct {
@@ -106,7 +144,12 @@ func (c *client) login(ctx context.Context, token, username, password string) er
 		return c.loginWithToken(ctx, token)
 	}
 	if username != "" && password != "" {
-		return c.loginWithPassword(ctx, username, password)
+		err := c.loginWithPassword(ctx, username, password)
+		if err != nil {
+			// the login can fail after the session was created, e.g. when a later probe errors
+			c.logout(ctx)
+		}
+		return err
 	}
 	return &ErrInvalidConfig{}
 }
@@ -317,5 +360,5 @@ func maxAttachmentSize() int64 {
 // download fetches a file attachment, capped at files.maxsize.
 func (c *client) download(attachmentID, filename string) (*bytes.Buffer, error) {
 	u := c.baseURL + "/attachments/" + url.PathEscape(attachmentID) + "/download/" + url.PathEscape(filename)
-	return migration.DownloadFileWithHeadersLimited(c.hc, u, c.downloadHeaders(), maxAttachmentSize())
+	return migration.DownloadFileWithHeadersLimited(c.downloadHC, u, c.downloadHeaders(), maxAttachmentSize())
 }

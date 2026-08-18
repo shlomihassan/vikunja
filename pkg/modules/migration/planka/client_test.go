@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,6 +30,7 @@ import (
 
 	"code.vikunja.io/api/pkg/config"
 	"code.vikunja.io/api/pkg/files"
+	"code.vikunja.io/api/pkg/modules/migration"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -43,6 +45,8 @@ type fakePlanka struct {
 	// loginJWT is returned by POST /api/access-tokens; totp makes login return the pending step.
 	loginJWT string
 	totp     bool
+	// meStatus, when set, is the status /api/users/me answers with instead of the user.
+	meStatus int
 	// fixtures maps a path to a testdata file served for the first page of that path.
 	fixtures map[string]string
 
@@ -109,6 +113,10 @@ func (f *fakePlanka) handler() http.Handler {
 
 		switch r.URL.Path {
 		case "/api/users/me":
+			if f.meStatus != 0 {
+				w.WriteHeader(f.meStatus)
+				return
+			}
 			_, _ = w.Write([]byte(`{"item":{"id":"1","name":"Me","username":"me"},"included":{}}`))
 		case "/api/cards/42/comments":
 			// 50 items on the first page, 1 on the second, none on the third
@@ -125,6 +133,13 @@ func (f *fakePlanka) handler() http.Handler {
 				assert.Equal(f.t, "50", before)
 				_, _ = w.Write([]byte(`{"items":[],"included":{"users":[]}}`))
 			}
+		case "/api/cards/43/comments":
+			// the second page fails, the caller keeps the first one
+			if r.URL.Query().Get("beforeId") != "" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write([]byte(`{"items":[{"id":"3","text":"c3","cardId":"43","userId":"1"},{"id":"2","text":"c2","cardId":"43","userId":"1"}],"included":{"users":[]}}`))
 		case "/api/lists/77/cards":
 			q := r.URL.Query()
 			switch q.Get("before[id]") {
@@ -249,12 +264,53 @@ func TestClientDoesNotFollowCrossHostRedirects(t *testing.T) {
 	assert.Empty(t, other.requestsTo("/api/access-tokens"), "the password must not be replayed on another host")
 
 	c.apiKey = "key"
-	require.Error(t, c.get("/api/projects", nil, &projectsResponse{}))
+	err = c.get("/api/projects", nil, &projectsResponse{})
+	require.ErrorIs(t, err, migration.ErrRedirectRefused)
 	assert.Empty(t, other.requestsTo("/api/projects"), "the api key must not be replayed on another host")
+}
 
-	_, err = c.download("8", "small.bin")
-	require.Error(t, err)
-	assert.Empty(t, other.requestsTo("/attachments/8/download/small.bin"), "the download credentials must not be replayed on another host")
+func TestDownloadFollowsCrossHostRedirectsWithoutCredentials(t *testing.T) {
+	// planka answers with a 302 to the bucket when attachments live on object storage
+	var (
+		mu   sync.Mutex
+		last *http.Request
+	)
+	storageSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		last = r.Clone(r.Context())
+		mu.Unlock()
+		_, _ = w.Write([]byte("hello"))
+	}))
+	t.Cleanup(storageSrv.Close)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", storageSrv.URL+r.URL.Path)
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	for _, tc := range []struct{ name, apiKey, jwt string }{
+		{name: "api key", apiKey: "key"},
+		{name: "jwt", jwt: "jwt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := newClient(srv.URL)
+			require.NoError(t, err)
+			c.apiKey, c.jwt = tc.apiKey, tc.jwt
+
+			buf, err := c.download("8", "small.bin")
+			require.NoError(t, err)
+			assert.Equal(t, "hello", buf.String())
+
+			mu.Lock()
+			defer mu.Unlock()
+			require.NotNil(t, last)
+			assert.Equal(t, "/attachments/8/download/small.bin", last.URL.Path)
+			assert.Empty(t, last.Header.Get("X-Api-Key"), "credentials must not travel to another host")
+			assert.Empty(t, last.Header.Get("Cookie"))
+			assert.Empty(t, last.Header.Get("Authorization"))
+		})
+	}
 }
 
 func TestRedirectPolicy(t *testing.T) {
@@ -264,14 +320,34 @@ func TestRedirectPolicy(t *testing.T) {
 		return req
 	}
 
-	policy := redirectPolicy("planka.example.com", "https")
-	require.NoError(t, policy(newReq("https://PLANKA.example.com/api/users/me"), nil), "the host compare is case insensitive")
-	require.Error(t, policy(newReq("http://planka.example.com/api/users/me"), nil), "https must not be downgraded")
-	require.Error(t, policy(newReq("https://evil.example.com/api/users/me"), nil))
-	require.Error(t, policy(newReq("https://planka.example.com/"), make([]*http.Request, 10)))
+	origin := func(target string) *url.URL {
+		u, err := url.Parse(target)
+		require.NoError(t, err)
+		return u
+	}
 
-	policy = redirectPolicy("planka.example.com", "http")
+	policy := redirectPolicy(origin("https://planka.example.com"))
+	require.NoError(t, policy(newReq("https://PLANKA.example.com/api/users/me"), nil), "the host compare is case insensitive")
+	require.NoError(t, policy(newReq("https://planka.example.com:443/api/users/me"), nil), "the default port is not a different host")
+	require.ErrorIs(t, policy(newReq("http://planka.example.com/api/users/me"), nil), migration.ErrRedirectRefused, "https must not be downgraded")
+	require.ErrorIs(t, policy(newReq("https://evil.example.com/api/users/me"), nil), migration.ErrRedirectRefused)
+	require.ErrorIs(t, policy(newReq("https://planka.example.com/"), make([]*http.Request, 10)), migration.ErrRedirectRefused)
+
+	policy = redirectPolicy(origin("http://planka.example.com:80"))
 	require.NoError(t, policy(newReq("http://planka.example.com/api/users/me"), nil))
+
+	downloads := downloadRedirectPolicy(origin("https://planka.example.com"))
+	req := newReq("https://bucket.example.com/attachments/1")
+	req.Header.Set("X-Api-Key", "key")
+	req.Header.Set("Cookie", "accessToken=jwt")
+	req.Header.Set("Authorization", "Bearer jwt")
+	require.NoError(t, downloads(req, nil), "another host is allowed for downloads")
+	assert.Empty(t, req.Header.Get("X-Api-Key"))
+	assert.Empty(t, req.Header.Get("Cookie"))
+	assert.Empty(t, req.Header.Get("Authorization"))
+
+	require.ErrorIs(t, downloads(newReq("http://bucket.example.com/attachments/1"), nil), migration.ErrRedirectRefused, "https must not be downgraded")
+	require.ErrorIs(t, downloads(newReq("https://bucket.example.com/"), make([]*http.Request, 10)), migration.ErrRedirectRefused)
 }
 
 func TestLoginRejectsEmptyUser(t *testing.T) {
@@ -396,6 +472,19 @@ func TestLoginWithPassword(t *testing.T) {
 	assert.Equal(t, 1, f.deleted)
 }
 
+func TestLoginDeletesSessionWhenTheLoginFailsLater(t *testing.T) {
+	f, srv := newFake(t)
+	f.loginJWT = "sessionjwt"
+	f.validJWT = "sessionjwt"
+	f.meStatus = http.StatusInternalServerError
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	var errNoPlanka *ErrNoPlankaAtURL
+	require.ErrorAs(t, c.login(t.Context(), "", "user@example.com", "secret"), &errNoPlanka)
+	assert.Equal(t, 1, f.deleted, "the session we created must not leak")
+}
+
 func TestLoginWithPasswordRejected(t *testing.T) {
 	_, srv := newFake(t)
 
@@ -441,6 +530,21 @@ func TestFetchCommentsPaginates(t *testing.T) {
 	assert.Equal(t, "50", comments[0].ID, "oldest first")
 	assert.Equal(t, "100", comments[50].ID)
 	assert.Len(t, f.requestsTo("/api/cards/42/comments"), 3)
+}
+
+func TestFetchCommentsPartialResultIsOldestFirst(t *testing.T) {
+	f, srv := newFake(t)
+	f.validAPIKey = "key"
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	require.NoError(t, c.login(t.Context(), "key", "", ""))
+
+	comments, _, err := fetchComments(c, "43")
+	require.Error(t, err)
+	require.Len(t, comments, 2)
+	assert.Equal(t, "2", comments[0].ID, "oldest first, also for a partial result")
+	assert.Equal(t, "3", comments[1].ID)
 }
 
 func TestFetchArchivedCardsPaginates(t *testing.T) {
