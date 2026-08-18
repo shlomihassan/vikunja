@@ -17,6 +17,7 @@
 package caldav
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -28,6 +29,7 @@ import (
 	"code.vikunja.io/api/pkg/log"
 	"code.vikunja.io/api/pkg/models"
 	"github.com/labstack/echo/v5"
+	"github.com/samedi/caldav-go/errs"
 )
 
 const (
@@ -129,7 +131,7 @@ func handleSyncCollectionReport(c *echo.Context, body string, storage *VikunjaCa
 		defer s.Close()
 
 		// Without this the 403 would leak which saved filter ids exist.
-		can, _, err := storage.project.CanRead(s, storage.user)
+		can, err := storage.canReadCollection(s)
 		if err != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "internal server error").Wrap(err)
 		}
@@ -142,6 +144,9 @@ func handleSyncCollectionReport(c *echo.Context, body string, storage *VikunjaCa
 	}
 
 	rr, err := storage.getProjectRessource(true)
+	if errors.Is(err, errs.ResourceNotFoundError) {
+		return c.String(http.StatusNotFound, "Project not found")
+	}
 	if err != nil {
 		log.Errorf("[CALDAV sync-collection] Failed to load project resource: %v", err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "internal server error").Wrap(err)

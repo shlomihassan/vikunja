@@ -43,6 +43,9 @@ const caldavFilterTaskCount = 7
 // Saved filter 1 in the fixtures belongs to user 1.
 const foreignFilterProjectID = -2
 
+// Project 20 in the fixtures is owned by user 13, user 1 has no access to it.
+const inaccessibleProjectID = 20
+
 var caldavFilterUser = &user.User{ID: 15, Username: "user15"}
 var caldavOtherUser = &user.User{ID: 1, Username: "user1"}
 
@@ -166,6 +169,67 @@ END:VCALENDAR`
 		_, err := storage.UpdateResource(projectPath(3)+"uid-caldav-new.ics", taskContent)
 		require.ErrorIs(t, err, errs.ForbiddenError)
 		db.AssertMissing(t, "tasks", map[string]interface{}{"uid": "uid-caldav-new"})
+	})
+}
+
+// ProjectHandler answers OPTIONS with a reduced Allow header whenever this call denies,
+// because caldav-go would otherwise advertise PUT and DELETE unconditionally.
+func TestCollectionWritability(t *testing.T) {
+	canWrite := func(t *testing.T, u *user.User, projectID int64) bool {
+		t.Helper()
+
+		s := db.NewSession()
+		defer s.Close()
+
+		project := &models.ProjectWithTasksAndBuckets{Project: models.Project{ID: projectID}}
+		can, err := denyArchived(project.CanWrite(s, u))
+		require.NoError(t, err)
+		return can
+	}
+
+	t.Run("a writable project allows writes", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		assert.True(t, canWrite(t, caldavFilterUser, 36))
+	})
+
+	t.Run("a read-only share denies writes", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		// Project 3 is owned by user 3 and shared read-only with user 1.
+		assert.False(t, canWrite(t, caldavOtherUser, 3))
+	})
+
+	t.Run("an archived project denies writes", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		archiveProject(t, 38)
+
+		assert.False(t, canWrite(t, caldavFilterUser, 38))
+	})
+
+	t.Run("a saved filter denies writes", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
+		assert.False(t, canWrite(t, caldavFilterUser, pseudoID))
+	})
+}
+
+// caldav-go maps only its own errs sentinels, so a propagated permission error answers
+// 500 while an unknown id answers 404 - which tells the client the collection exists.
+func TestGetResources_UnreadableCollectionIsNotFound(t *testing.T) {
+	t.Run("a saved filter of another user", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		_, err := filterStorage(foreignFilterProjectID).GetResources(projectPath(foreignFilterProjectID), true)
+		require.ErrorIs(t, err, errs.ResourceNotFoundError)
+	})
+
+	t.Run("a project the user has no access to", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		_, err := storageFor(caldavOtherUser, inaccessibleProjectID).GetResources(projectPath(inaccessibleProjectID), true)
+		require.ErrorIs(t, err, errs.ResourceNotFoundError)
 	})
 }
 
