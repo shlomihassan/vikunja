@@ -1,0 +1,323 @@
+// Vikunja is a to-do list application to facilitate your life.
+// Copyright 2018-present Vikunja and contributors. All rights reserved.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+package planka
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"code.vikunja.io/api/pkg/config"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// fakePlanka records requests and answers like a Planka v2 server.
+type fakePlanka struct {
+	t *testing.T
+	// validAPIKey / validJWT are accepted credentials; empty disables the method.
+	validAPIKey string
+	validJWT    string
+	// loginJWT is returned by POST /api/access-tokens; totp makes login return the pending step.
+	loginJWT string
+	totp     bool
+
+	mu       sync.Mutex
+	requests []*http.Request
+	deleted  int
+}
+
+func (f *fakePlanka) authenticated(r *http.Request) bool {
+	if auth := r.Header.Get("Authorization"); auth != "" {
+		return f.validJWT != "" && auth == "Bearer "+f.validJWT
+	}
+	if key := r.Header.Get("X-Api-Key"); key != "" {
+		return f.validAPIKey != "" && key == f.validAPIKey
+	}
+	return false
+}
+
+func (f *fakePlanka) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.requests = append(f.requests, r.Clone(r.Context()))
+		f.mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/access-tokens":
+			var body map[string]any
+			require.NoError(f.t, json.NewDecoder(r.Body).Decode(&body))
+			assert.Equal(f.t, "user@example.com", body["emailOrUsername"])
+			assert.Equal(f.t, "secret", body["password"])
+			_, hasHTTPOnly := body["withHttpOnlyToken"]
+			assert.False(f.t, hasHTTPOnly, "withHttpOnlyToken must not be sent")
+			if f.totp {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"code":"E_FORBIDDEN","pendingToken":"pending","message":"TOTP verification required","step":"verify-totp"}`))
+				return
+			}
+			if f.loginJWT == "" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"code":"E_UNAUTHORIZED","message":"Invalid credentials"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"item":"` + f.loginJWT + `"}`))
+			return
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/access-tokens/me":
+			if !f.authenticated(r) {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			f.mu.Lock()
+			f.deleted++
+			f.mu.Unlock()
+			_, _ = w.Write([]byte(`{"item":"x"}`))
+			return
+		}
+
+		if !f.authenticated(r) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code":"E_UNAUTHORIZED","message":"Access token is missing, invalid or expired"}`))
+			return
+		}
+
+		switch r.URL.Path {
+		case "/api/users/me":
+			_, _ = w.Write([]byte(`{"item":{"id":"1","name":"Me","username":"me"},"included":{}}`))
+		case "/api/cards/42/comments":
+			// 50 items on the first page, 1 on the second
+			before := r.URL.Query().Get("beforeId")
+			if before == "" {
+				items := []string{}
+				for i := 100; i > 50; i-- {
+					items = append(items, `{"id":"`+strconv.Itoa(i)+`","text":"c`+strconv.Itoa(i)+`","cardId":"42","userId":"1"}`)
+				}
+				_, _ = w.Write([]byte(`{"items":[` + strings.Join(items, ",") + `],"included":{"users":[]}}`))
+				return
+			}
+			assert.Equal(f.t, "51", before)
+			_, _ = w.Write([]byte(`{"items":[{"id":"50","text":"c50","cardId":"42","userId":"1"}],"included":{"users":[]}}`))
+		case "/attachments/7/download/big.bin":
+			_, _ = w.Write(make([]byte, 3*1024*1024))
+		case "/attachments/8/download/small.bin":
+			_, _ = w.Write([]byte("hello"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+}
+
+func newFake(t *testing.T) (*fakePlanka, *httptest.Server) {
+	f := &fakePlanka{t: t}
+	srv := httptest.NewServer(f.handler())
+	t.Cleanup(srv.Close)
+	return f, srv
+}
+
+func (f *fakePlanka) requestsTo(path string) []*http.Request {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := []*http.Request{}
+	for _, r := range f.requests {
+		if r.URL.Path == path {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func TestNewClientNormalisesURL(t *testing.T) {
+	for _, in := range []string{
+		"https://planka.example.com",
+		"https://planka.example.com/",
+		"https://planka.example.com/api",
+		"https://planka.example.com/api/",
+		"  https://planka.example.com//  ",
+	} {
+		c, err := newClient(in)
+		require.NoError(t, err, in)
+		assert.Equal(t, "https://planka.example.com", c.baseURL, in)
+	}
+
+	c, err := newClient("https://example.com/planka/api/")
+	require.NoError(t, err)
+	assert.Equal(t, "https://example.com/planka", c.baseURL)
+
+	for _, in := range []string{"", "planka.example.com", "ftp://planka.example.com", "https://"} {
+		_, err := newClient(in)
+		var errInvalid *ErrInvalidConfig
+		assert.ErrorAs(t, err, &errInvalid, in)
+	}
+}
+
+func TestLoginWithAPIKey(t *testing.T) {
+	f, srv := newFake(t)
+	f.validAPIKey = "key123"
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	require.NoError(t, c.login("key123", "", ""))
+	assert.Equal(t, "1", c.currentUserID)
+
+	me := &plankaUserResponse{}
+	require.NoError(t, c.get("/api/users/me", nil, me))
+
+	for _, r := range f.requestsTo("/api/users/me") {
+		assert.Equal(t, "key123", r.Header.Get("X-Api-Key"))
+		assert.Empty(t, r.Header.Get("Authorization"))
+	}
+	assert.Equal(t, "key123", c.downloadHeaders().Get("X-Api-Key"))
+	assert.Empty(t, c.downloadHeaders().Get("Cookie"))
+}
+
+func TestLoginWithBearerToken(t *testing.T) {
+	f, srv := newFake(t)
+	f.validJWT = "jwt123"
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	require.NoError(t, c.login("jwt123", "", ""))
+
+	me := &plankaUserResponse{}
+	require.NoError(t, c.get("/api/users/me", nil, me))
+
+	reqs := f.requestsTo("/api/users/me")
+	require.Len(t, reqs, 3)
+	// first probe uses the api key header only, the rest bearer only
+	assert.Equal(t, "jwt123", reqs[0].Header.Get("X-Api-Key"))
+	assert.Empty(t, reqs[0].Header.Get("Authorization"))
+	for _, r := range reqs[1:] {
+		assert.Equal(t, "Bearer jwt123", r.Header.Get("Authorization"))
+		assert.Empty(t, r.Header.Get("X-Api-Key"))
+	}
+	assert.Equal(t, "accessToken=jwt123", c.downloadHeaders().Get("Cookie"))
+
+	// a token we did not create is not deleted on logout
+	c.logout()
+	assert.Equal(t, 0, f.deleted)
+}
+
+func TestLoginTokenRejected(t *testing.T) {
+	_, srv := newFake(t)
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	err = c.login("nope", "", "")
+	var errInvalid *ErrInvalidCredentials
+	require.ErrorAs(t, err, &errInvalid)
+}
+
+func TestLoginWithPassword(t *testing.T) {
+	f, srv := newFake(t)
+	f.loginJWT = "sessionjwt"
+	f.validJWT = "sessionjwt"
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	require.NoError(t, c.login("", "user@example.com", "secret"))
+	assert.Equal(t, "1", c.currentUserID)
+
+	for _, r := range f.requestsTo("/api/users/me") {
+		assert.Equal(t, "Bearer sessionjwt", r.Header.Get("Authorization"))
+		assert.Empty(t, r.Header.Get("X-Api-Key"))
+	}
+
+	c.logout()
+	assert.Equal(t, 1, f.deleted)
+}
+
+func TestLoginWithPasswordRejected(t *testing.T) {
+	_, srv := newFake(t)
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	err = c.login("", "user@example.com", "secret")
+	var errInvalid *ErrInvalidCredentials
+	require.ErrorAs(t, err, &errInvalid)
+}
+
+func TestLoginWithPasswordTOTP(t *testing.T) {
+	f, srv := newFake(t)
+	f.totp = true
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	err = c.login("", "user@example.com", "secret")
+	var errTOTP *ErrTOTPRequired
+	require.ErrorAs(t, err, &errTOTP)
+}
+
+func TestLoginMissingCredentials(t *testing.T) {
+	_, srv := newFake(t)
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+
+	var errInvalid *ErrInvalidConfig
+	assert.ErrorAs(t, c.login("", "", ""), &errInvalid)
+	assert.ErrorAs(t, c.login("", "user", ""), &errInvalid)
+}
+
+func TestFetchCommentsPaginates(t *testing.T) {
+	f, srv := newFake(t)
+	f.validAPIKey = "key"
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	require.NoError(t, c.login("key", "", ""))
+
+	comments, _, err := fetchComments(c, "42")
+	require.NoError(t, err)
+	require.Len(t, comments, 51)
+	assert.Equal(t, "50", comments[0].ID, "oldest first")
+	assert.Equal(t, "100", comments[50].ID)
+	assert.Len(t, f.requestsTo("/api/cards/42/comments"), 2)
+}
+
+func TestDownloadCapsSize(t *testing.T) {
+	f, srv := newFake(t)
+	f.validAPIKey = "key"
+
+	oldMax := config.FilesMaxSize.GetString()
+	config.FilesMaxSize.Set("1MB")
+	require.NoError(t, config.SetMaxFileSizeMBytesFromString("1MB"))
+	t.Cleanup(func() {
+		config.FilesMaxSize.Set(oldMax)
+		_ = config.SetMaxFileSizeMBytesFromString(oldMax)
+	})
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	require.NoError(t, c.login("key", "", ""))
+
+	_, err = c.download("7", "big.bin")
+	require.True(t, errors.Is(err, errAttachmentTooLarge), "got %v", err)
+
+	buf, err := c.download("8", "small.bin")
+	require.NoError(t, err)
+	assert.Equal(t, "hello", buf.String())
+	reqs := f.requestsTo("/attachments/8/download/small.bin")
+	require.Len(t, reqs, 1)
+	assert.Equal(t, "key", reqs[0].Header.Get("X-Api-Key"))
+}

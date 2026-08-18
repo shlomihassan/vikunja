@@ -1,0 +1,99 @@
+// Vikunja is a to-do list application to facilitate your life.
+// Copyright 2018-present Vikunja and contributors. All rights reserved.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+package planka
+
+import (
+	"net/http"
+
+	"code.vikunja.io/api/pkg/web"
+)
+
+// ErrInvalidCredentials is returned when Planka rejects the token or username/password.
+type ErrInvalidCredentials struct{}
+
+func (err *ErrInvalidCredentials) Error() string {
+	return "Planka rejected the provided credentials"
+}
+
+// ErrCodeInvalidCredentials holds the unique world-error code of this error
+const ErrCodeInvalidCredentials = 14006
+
+// HTTPError holds the http error description
+func (err *ErrInvalidCredentials) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusBadRequest,
+		Code:     ErrCodeInvalidCredentials,
+		Message:  "Planka rejected the provided credentials. Check the url and the token or username and password.",
+	}
+}
+
+// ErrTOTPRequired is returned when the Planka account has 2FA enabled, which the password login can't complete.
+type ErrTOTPRequired struct{}
+
+func (err *ErrTOTPRequired) Error() string {
+	return "The Planka account requires two-factor authentication"
+}
+
+// ErrCodeTOTPRequired holds the unique world-error code of this error
+const ErrCodeTOTPRequired = 14007
+
+// HTTPError holds the http error description
+func (err *ErrTOTPRequired) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusBadRequest,
+		Code:     ErrCodeTOTPRequired,
+		Message:  "The Planka account requires two-factor authentication. Use an API key instead of username and password.",
+	}
+}
+
+// ErrUnsupportedVersion is returned when the Planka instance does not look like v2.
+type ErrUnsupportedVersion struct{}
+
+func (err *ErrUnsupportedVersion) Error() string {
+	return "Only Planka v2 is supported"
+}
+
+// ErrCodeUnsupportedVersion holds the unique world-error code of this error
+const ErrCodeUnsupportedVersion = 14008
+
+// HTTPError holds the http error description
+func (err *ErrUnsupportedVersion) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusBadRequest,
+		Code:     ErrCodeUnsupportedVersion,
+		Message:  "The Planka instance does not look like Planka v2. Only Planka v2 is supported.",
+	}
+}
+
+// ErrInvalidConfig is returned when the migration request misses the url or credentials.
+type ErrInvalidConfig struct{}
+
+func (err *ErrInvalidConfig) Error() string {
+	return "A Planka url and either a token or username and password are required"
+}
+
+// ErrCodeInvalidConfig holds the unique world-error code of this error
+const ErrCodeInvalidConfig = 14009
+
+// HTTPError holds the http error description
+func (err *ErrInvalidConfig) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusBadRequest,
+		Code:     ErrCodeInvalidConfig,
+		Message:  "A Planka url and either a token or username and password are required.",
+	}
+}
