@@ -10,7 +10,7 @@
 
 	<Teleport
 		v-if="canHover"
-		to="body"
+		:to="teleportTarget"
 	>
 		<CustomTransition name="fade">
 			<div
@@ -111,6 +111,9 @@ const canHover = useMediaQuery('(hover: hover) and (pointer: fine)')
 const triggerRef = ref<HTMLElement | null>(null)
 const tooltipRef = ref<HTMLElement | null>(null)
 const showTooltip = ref(false)
+// A trigger inside an open <dialog> must teleport into it: body-level content
+// renders below the browser's top layer regardless of z-index.
+const teleportTarget = ref<HTMLElement | string>('body')
 let hoverTimeout: ReturnType<typeof setTimeout> | null = null
 
 const taskIdentifier = computed(() => getTaskIdentifier(props.task))
@@ -170,6 +173,7 @@ function handleMouseEnter() {
 
 	// Set timeout to show tooltip after 1 second
 	hoverTimeout = setTimeout(async () => {
+		teleportTarget.value = triggerRef.value?.closest('dialog[open]') ?? 'body'
 		showTooltip.value = true
 		// Wait for the tooltip to be rendered in the DOM
 		await nextTick()

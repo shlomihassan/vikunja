@@ -454,6 +454,10 @@ const extensions : Extensions = [
 		codeBlock: false,
 		hardBreak: false,
 		blockquote: false,
+		// Registered separately below with custom options; the StarterKit copies
+		// would otherwise also run (e.g. link's openOnClick opening tabs in edit mode).
+		link: false,
+		underline: false,
 	}),
 	BlockquoteWithCommentId,
 
@@ -792,7 +796,7 @@ function setLink(event: MouseEvent) {
 function showTextBubbleMenu({view, element, state, from, to}: {view: EditorView, element: HTMLElement, state: EditorState, from: number, to: number}) {
 	const isEmptyTextBlock = !state.doc.textBetween(from, to).length && isTextSelection(state.selection)
 	const hasEditorFocus = view.hasFocus() || element.contains(document.activeElement)
-	return hasEditorFocus && from !== to && !isEmptyTextBlock && !editor.value?.isActive('image')
+	return hasEditorFocus && from !== to && !isEmptyTextBlock && !editor.value?.isActive('image') && !editor.value?.isActive('taskLink')
 }
 
 function showImageBubbleMenu() {

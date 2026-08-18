@@ -1,15 +1,10 @@
 import {describe, it, expect, beforeEach, vi} from 'vitest'
+import {ref} from 'vue'
 import {mount, flushPromises} from '@vue/test-utils'
 
 const fetchTaskForLink = vi.fn()
 vi.mock('./taskLinkCache', () => ({
 	fetchTaskForLink: (id: number) => fetchTaskForLink(id),
-}))
-
-const push = vi.fn()
-vi.mock('vue-router', async (importOriginal) => ({
-	...await importOriginal<typeof import('vue-router')>(),
-	useRouter: () => ({push}),
 }))
 
 const baseStore = {currentProject: null as {id: number} | null}
@@ -23,6 +18,7 @@ vi.mock('@/stores/projects', () => ({
 }))
 
 import TaskLinkPill from './TaskLinkPill.vue'
+import {taskLinkCurrentProjectIdKey} from './taskLinkContext'
 
 const HREF = 'http://localhost:3000/tasks/5'
 
@@ -38,14 +34,14 @@ function makeTask(overrides: Record<string, unknown> = {}) {
 	}
 }
 
-async function mountPill(props: Partial<{href: string, editable: boolean}> = {}) {
+async function mountPill(props: Partial<{href: string}> = {}, provide: Record<symbol, unknown> = {}) {
 	const wrapper = mount(TaskLinkPill, {
 		props: {
 			href: HREF,
-			editable: false,
 			...props,
 		},
 		global: {
+			provide,
 			stubs: {
 				TaskGlanceTooltip: {template: '<span><slot /></span>'},
 				Icon: {template: '<i />'},
@@ -61,12 +57,11 @@ describe('TaskLinkPill', () => {
 		baseStore.currentProject = null
 		projectStore.projects = {}
 		fetchTaskForLink.mockReset()
-		push.mockReset()
 	})
 
 	it('shows the href while loading', () => {
 		fetchTaskForLink.mockReturnValue(new Promise(() => {}))
-		const wrapper = mount(TaskLinkPill, {props: {href: HREF, editable: false}})
+		const wrapper = mount(TaskLinkPill, {props: {href: HREF}})
 
 		expect(wrapper.find('.task-link-pill--loading').text()).toBe(HREF)
 	})
@@ -114,6 +109,16 @@ describe('TaskLinkPill', () => {
 		expect(wrapper.find('.task-link-pill__project').exists()).toBe(false)
 	})
 
+	it('prefers the project id provided by the surrounding view', async () => {
+		projectStore.projects = {1: {id: 1, title: 'Current'}, 2: {id: 2, title: 'Viewed'}}
+		baseStore.currentProject = {id: 1}
+		fetchTaskForLink.mockResolvedValue(makeTask({projectId: 2}))
+
+		const wrapper = await mountPill({}, {[taskLinkCurrentProjectIdKey as symbol]: ref(2)})
+
+		expect(wrapper.find('.task-link-pill__project').exists()).toBe(false)
+	})
+
 	it('renders a plain anchor when the fetch fails', async () => {
 		fetchTaskForLink.mockRejectedValue(new Error('nope'))
 		const wrapper = await mountPill()
@@ -124,21 +129,12 @@ describe('TaskLinkPill', () => {
 		expect(link.text()).toBe(HREF)
 	})
 
-	it('navigates via the router in preview mode', async () => {
+	it('emits open with the task instead of following the anchor', async () => {
 		fetchTaskForLink.mockResolvedValue(makeTask())
-		const wrapper = await mountPill({editable: false})
+		const wrapper = await mountPill()
 
 		await wrapper.find('a.task-link-pill--task').trigger('click')
 
-		expect(push).toHaveBeenCalledWith({name: 'task.detail', params: {id: 5}})
-	})
-
-	it('does not navigate in edit mode', async () => {
-		fetchTaskForLink.mockResolvedValue(makeTask())
-		const wrapper = await mountPill({editable: true})
-
-		await wrapper.find('a.task-link-pill--task').trigger('click')
-
-		expect(push).not.toHaveBeenCalled()
+		expect(wrapper.emitted('open')?.[0]?.[0]).toMatchObject({id: 5})
 	})
 })

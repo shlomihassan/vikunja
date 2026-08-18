@@ -36,8 +36,7 @@
 </template>
 
 <script lang="ts" setup>
-import {computed, ref, watch} from 'vue'
-import {useRouter} from 'vue-router'
+import {computed, inject, ref, watch} from 'vue'
 
 import type {ITask} from '@/modelTypes/ITask'
 import {getTaskIdentifier} from '@/models/task'
@@ -47,16 +46,21 @@ import {useProjectStore} from '@/stores/projects'
 import TaskGlanceTooltip from '@/components/tasks/partials/TaskGlanceTooltip.vue'
 
 import {fetchTaskForLink} from './taskLinkCache'
+import {taskLinkCurrentProjectIdKey} from './taskLinkContext'
 
 const props = defineProps<{
 	href: string
-	// In edit mode the pill behaves like a mention: selectable, no navigation.
-	editable: boolean
 }>()
 
-const router = useRouter()
+const emit = defineEmits<{
+	open: [task: ITask]
+}>()
+
 const baseStore = useBaseStore()
 const projectStore = useProjectStore()
+const providedProjectId = inject(taskLinkCurrentProjectIdKey, null)
+
+const currentProjectId = computed(() => providedProjectId?.value ?? (baseStore.currentProject?.id || undefined))
 
 const state = ref<'loading' | 'loaded' | 'error'>('loading')
 const task = ref<ITask | null>(null)
@@ -90,8 +94,7 @@ const projectPrefix = computed(() => {
 	if (task.value === null) {
 		return ''
 	}
-	const currentProjectId = baseStore.currentProject?.id
-	if (currentProjectId !== undefined && currentProjectId === task.value.projectId) {
+	if (currentProjectId.value === task.value.projectId) {
 		return ''
 	}
 	return projectStore.projects[task.value.projectId]?.title ?? ''
@@ -99,10 +102,9 @@ const projectPrefix = computed(() => {
 
 function onClick(e: MouseEvent) {
 	e.preventDefault()
-	if (props.editable || task.value === null) {
-		return
+	if (task.value !== null) {
+		emit('open', task.value)
 	}
-	router.push({name: 'task.detail', params: {id: task.value.id}})
 }
 </script>
 
