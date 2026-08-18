@@ -48,7 +48,7 @@ func (mw *MigrationWeb) RegisterMigrator(g *echo.Group) {
 	g.GET("/"+ms.Name()+"/auth", mw.AuthURL)
 	g.GET("/"+ms.Name()+"/status", mw.Status)
 	g.POST("/"+ms.Name()+"/migrate", mw.Migrate)
-	registeredMigrators[ms.Name()] = mw
+	RegisterMigratorForEvents(mw.MigrationStruct)
 }
 
 // RegisterMigratorForEvents makes a migrator known to the migration listener without exposing v1 routes.
