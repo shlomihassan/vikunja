@@ -1,6 +1,7 @@
 <template>
 	<form
 		class="credentials-form"
+		novalidate
 		@submit.prevent="submit"
 	>
 		<p>{{ $t('migrate.credentials.description', {name: migratorName}) }}</p>
