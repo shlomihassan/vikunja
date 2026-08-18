@@ -1,7 +1,13 @@
-import {describe, it, expect, afterEach, vi} from 'vitest'
+import {describe, it, expect, beforeEach, afterEach, vi} from 'vitest'
+import {createPinia, setActivePinia} from 'pinia'
+import {useConfigStore} from '@/stores/config'
 import {parseTaskIdFromUrl} from './parseTaskIdFromUrl'
 
 describe('parseTaskIdFromUrl', () => {
+	beforeEach(() => {
+		setActivePinia(createPinia())
+	})
+
 	afterEach(() => {
 		vi.unstubAllEnvs()
 	})
@@ -41,5 +47,34 @@ describe('parseTaskIdFromUrl', () => {
 		expect(parseTaskIdFromUrl('http://localhost:3000/vikunja/tasks/7')).toBe(7)
 		expect(parseTaskIdFromUrl('/vikunja/tasks/7')).toBe(7)
 		expect(parseTaskIdFromUrl('http://localhost:3000/tasks/7')).toBeNull()
+	})
+
+	it('accepts urls from the configured frontend url', () => {
+		useConfigStore().frontendUrl = 'https://vikunja.example.com/'
+
+		expect(parseTaskIdFromUrl('https://vikunja.example.com/tasks/9')).toBe(9)
+		expect(parseTaskIdFromUrl('http://localhost:3000/tasks/9')).toBe(9)
+		expect(parseTaskIdFromUrl('https://other.example.com/tasks/9')).toBeNull()
+	})
+
+	it('respects a path in the configured frontend url', () => {
+		useConfigStore().frontendUrl = 'https://example.com/vikunja/'
+
+		expect(parseTaskIdFromUrl('https://example.com/vikunja/tasks/9')).toBe(9)
+		expect(parseTaskIdFromUrl('https://example.com/tasks/9')).toBeNull()
+	})
+
+	it('only accepts the current origin when no frontend url is configured', () => {
+		expect(useConfigStore().frontendUrl).toBe('')
+
+		expect(parseTaskIdFromUrl('http://localhost:3000/tasks/9')).toBe(9)
+		expect(parseTaskIdFromUrl('https://vikunja.example.com/tasks/9')).toBeNull()
+	})
+
+	it('falls back to the current origin when the configured frontend url is malformed', () => {
+		useConfigStore().frontendUrl = 'not a url'
+
+		expect(parseTaskIdFromUrl('http://localhost:3000/tasks/9')).toBe(9)
+		expect(parseTaskIdFromUrl('https://vikunja.example.com/tasks/9')).toBeNull()
 	})
 })
