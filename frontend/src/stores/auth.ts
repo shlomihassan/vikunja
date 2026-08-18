@@ -1,4 +1,4 @@
-import {computed, readonly, ref} from 'vue'
+import {computed, readonly, ref, watch} from 'vue'
 import {acceptHMRUpdate, defineStore} from 'pinia'
 
 import {AuthenticatedHTTPFactory, HTTPFactory} from '@/helpers/fetcher'
@@ -116,6 +116,14 @@ export const useAuthStore = defineStore('auth', () => {
 	const userDisplayName = computed(() => info.value ? getDisplayName(info.value) : undefined)
 	
 	const isLinkShareAuth = computed(() => info.value?.type === AUTH_TYPES.LINK_SHARE)
+
+	// Cached task links belong to one identity. Compare id and type instead of watching
+	// `info` itself: setUserSettings rebuilds the object for the same user.
+	watch(() => [info.value?.id ?? null, info.value?.type ?? null] as const, ([id, type], [prevId, prevType]) => {
+		if (id !== prevId || type !== prevType) {
+			clearTaskLinkCache()
+		}
+	})
 
 	function setIsLoading(newIsLoading: boolean) {
 		isLoading.value = newIsLoading 
@@ -302,8 +310,6 @@ export const useAuthStore = defineStore('auth', () => {
 		const response = await HTTP.post('/shares/' + hash + '/auth', {
 			password: password,
 		})
-		// A link share token is a different identity than whoever was logged in.
-		clearTaskLinkCache()
 		saveToken(response.data.token, false)
 		// Reset the debounce so checkAuth() actually parses the new link share
 		// JWT instead of silently returning due to the 1-minute throttle.

@@ -1,6 +1,5 @@
 import {HTTPFactory} from '@/helpers/fetcher'
 import {isDesktopApp, refreshDesktopToken} from '@/helpers/desktopAuth'
-import {clearTaskLinkCache} from '@/helpers/taskLinkCache'
 
 let savedToken: string | null = null
 
@@ -34,7 +33,6 @@ export const removeToken = () => {
 	savedToken = null
 	localStorage.removeItem('token')
 	localStorage.removeItem('desktopOAuthRefreshToken')
-	clearTaskLinkCache()
 
 	// Bump the epoch and drop the in-flight refresh so a refresh that started
 	// before this logout can't re-persist a token after we cleared it.
