@@ -97,3 +97,254 @@ func TestIsPseudoProjectID(t *testing.T) {
 	assert.False(t, IsPseudoProjectID(0))
 	assert.False(t, IsPseudoProjectID(1))
 }
+
+func TestProjectIsAdminPseudoProject(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	s := db.NewSession()
+	defer s.Close()
+
+	u := &user.User{ID: 1}
+
+	t.Run("favorites", func(t *testing.T) {
+		can, err := (&Project{ID: FavoritesPseudoProjectID}).IsAdmin(s, u)
+		require.NoError(t, err)
+		assert.False(t, can)
+	})
+
+	t.Run("saved filter owned by the user", func(t *testing.T) {
+		can, err := (&Project{ID: getProjectIDFromSavedFilterID(1)}).IsAdmin(s, u)
+		require.NoError(t, err)
+		assert.False(t, can)
+	})
+
+	t.Run("saved filter owned by someone else", func(t *testing.T) {
+		can, err := (&Project{ID: getProjectIDFromSavedFilterID(1)}).IsAdmin(s, &user.User{ID: 2})
+		require.NoError(t, err)
+		assert.False(t, can)
+	})
+
+	// 0 is not a pseudo id, it means "no project" and keeps erroring out.
+	t.Run("id 0", func(t *testing.T) {
+		can, err := (&Project{ID: 0}).IsAdmin(s, u)
+		require.ErrorIs(t, err, ErrProjectDoesNotExist{ID: 0})
+		assert.False(t, can)
+	})
+
+	t.Run("owned project", func(t *testing.T) {
+		can, err := (&Project{ID: 1}).IsAdmin(s, u)
+		require.NoError(t, err)
+		assert.True(t, can)
+	})
+
+	t.Run("project without access", func(t *testing.T) {
+		can, err := (&Project{ID: 20}).IsAdmin(s, u)
+		require.NoError(t, err)
+		assert.False(t, can)
+	})
+}
+
+func TestProjectCanDeletePseudoProject(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	s := db.NewSession()
+	defer s.Close()
+
+	u := &user.User{ID: 1}
+
+	t.Run("favorites", func(t *testing.T) {
+		can, err := (&Project{ID: FavoritesPseudoProjectID}).CanDelete(s, u)
+		require.NoError(t, err)
+		assert.False(t, can)
+	})
+
+	t.Run("saved filter owned by the user", func(t *testing.T) {
+		can, err := (&Project{ID: getProjectIDFromSavedFilterID(1)}).CanDelete(s, u)
+		require.NoError(t, err)
+		assert.False(t, can)
+	})
+
+	t.Run("saved filter owned by someone else", func(t *testing.T) {
+		can, err := (&Project{ID: getProjectIDFromSavedFilterID(1)}).CanDelete(s, &user.User{ID: 2})
+		require.NoError(t, err)
+		assert.False(t, can)
+	})
+
+	t.Run("id 0", func(t *testing.T) {
+		can, err := (&Project{ID: 0}).CanDelete(s, u)
+		require.ErrorIs(t, err, ErrProjectDoesNotExist{ID: 0})
+		assert.False(t, can)
+	})
+
+	t.Run("owned project", func(t *testing.T) {
+		can, err := (&Project{ID: 1}).CanDelete(s, u)
+		require.NoError(t, err)
+		assert.True(t, can)
+	})
+
+	t.Run("project without access", func(t *testing.T) {
+		can, err := (&Project{ID: 20}).CanDelete(s, u)
+		require.NoError(t, err)
+		assert.False(t, can)
+	})
+}
+
+func TestProjectCanUpdatePseudoProject(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	s := db.NewSession()
+	defer s.Close()
+
+	u := &user.User{ID: 1}
+
+	t.Run("favorites", func(t *testing.T) {
+		can, err := (&Project{ID: FavoritesPseudoProjectID}).CanUpdate(s, u)
+		require.NoError(t, err)
+		assert.False(t, can)
+	})
+
+	t.Run("saved filter owned by the user", func(t *testing.T) {
+		can, err := (&Project{ID: getProjectIDFromSavedFilterID(1)}).CanUpdate(s, u)
+		require.NoError(t, err)
+		assert.True(t, can)
+	})
+
+	t.Run("saved filter owned by someone else", func(t *testing.T) {
+		can, err := (&Project{ID: getProjectIDFromSavedFilterID(1)}).CanUpdate(s, &user.User{ID: 2})
+		require.NoError(t, err)
+		assert.False(t, can)
+	})
+
+	t.Run("id 0", func(t *testing.T) {
+		can, err := (&Project{ID: 0}).CanUpdate(s, u)
+		require.ErrorIs(t, err, ErrProjectDoesNotExist{ID: 0})
+		assert.False(t, can)
+	})
+
+	t.Run("owned project", func(t *testing.T) {
+		can, err := (&Project{ID: 1}).CanUpdate(s, u)
+		require.NoError(t, err)
+		assert.True(t, can)
+	})
+
+	t.Run("project without access", func(t *testing.T) {
+		can, err := (&Project{ID: 20}).CanUpdate(s, u)
+		require.NoError(t, err)
+		assert.False(t, can)
+	})
+}
+
+func TestProjectCanReadPseudoProject(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	s := db.NewSession()
+	defer s.Close()
+
+	u := &user.User{ID: 1}
+
+	t.Run("favorites", func(t *testing.T) {
+		can, maxPermission, err := (&Project{ID: FavoritesPseudoProjectID}).CanRead(s, u)
+		require.NoError(t, err)
+		assert.True(t, can)
+		assert.Equal(t, int(PermissionRead), maxPermission)
+	})
+
+	t.Run("saved filter owned by the user", func(t *testing.T) {
+		can, maxPermission, err := (&Project{ID: getProjectIDFromSavedFilterID(1)}).CanRead(s, u)
+		require.NoError(t, err)
+		assert.True(t, can)
+		assert.Equal(t, int(PermissionAdmin), maxPermission)
+	})
+
+	t.Run("saved filter owned by someone else", func(t *testing.T) {
+		can, _, err := (&Project{ID: getProjectIDFromSavedFilterID(1)}).CanRead(s, &user.User{ID: 2})
+		require.NoError(t, err)
+		assert.False(t, can)
+	})
+
+	t.Run("id 0", func(t *testing.T) {
+		can, _, err := (&Project{ID: 0}).CanRead(s, u)
+		require.ErrorIs(t, err, ErrProjectDoesNotExist{ID: 0})
+		assert.False(t, can)
+	})
+
+	t.Run("owned project", func(t *testing.T) {
+		can, _, err := (&Project{ID: 1}).CanRead(s, u)
+		require.NoError(t, err)
+		assert.True(t, can)
+	})
+
+	t.Run("project without access", func(t *testing.T) {
+		can, _, err := (&Project{ID: 20}).CanRead(s, u)
+		require.NoError(t, err)
+		assert.False(t, can)
+	})
+}
+
+func TestProjectPseudoProjectPermissionsAsInstanceAdmin(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	license.SetForTests([]license.Feature{license.FeatureAdminPanel})
+	defer license.ResetForTests()
+	s := db.NewSession()
+	defer s.Close()
+
+	_, err := s.ID(int64(2)).Cols("is_admin").Update(&user.User{IsAdmin: true})
+	require.NoError(t, err)
+
+	admin := &user.User{ID: 2, IsAdmin: true}
+	filterProjectID := getProjectIDFromSavedFilterID(1)
+
+	t.Run("IsAdmin", func(t *testing.T) {
+		can, err := (&Project{ID: FavoritesPseudoProjectID}).IsAdmin(s, admin)
+		require.NoError(t, err)
+		assert.False(t, can)
+
+		can, err = (&Project{ID: filterProjectID}).IsAdmin(s, admin)
+		require.NoError(t, err)
+		assert.False(t, can)
+
+		can, err = (&Project{ID: 1}).IsAdmin(s, admin)
+		require.NoError(t, err)
+		assert.True(t, can)
+	})
+
+	t.Run("CanDelete", func(t *testing.T) {
+		can, err := (&Project{ID: FavoritesPseudoProjectID}).CanDelete(s, admin)
+		require.NoError(t, err)
+		assert.False(t, can)
+
+		can, err = (&Project{ID: filterProjectID}).CanDelete(s, admin)
+		require.NoError(t, err)
+		assert.False(t, can)
+
+		can, err = (&Project{ID: 1}).CanDelete(s, admin)
+		require.NoError(t, err)
+		assert.True(t, can)
+	})
+
+	// The admin bypass must not skip the filter owner check.
+	t.Run("CanUpdate", func(t *testing.T) {
+		can, err := (&Project{ID: FavoritesPseudoProjectID}).CanUpdate(s, admin)
+		require.NoError(t, err)
+		assert.False(t, can)
+
+		can, err = (&Project{ID: filterProjectID}).CanUpdate(s, admin)
+		require.NoError(t, err)
+		assert.False(t, can)
+
+		can, err = (&Project{ID: 1}).CanUpdate(s, admin)
+		require.NoError(t, err)
+		assert.True(t, can)
+	})
+
+	t.Run("CanRead", func(t *testing.T) {
+		can, maxPermission, err := (&Project{ID: FavoritesPseudoProjectID}).CanRead(s, admin)
+		require.NoError(t, err)
+		assert.True(t, can)
+		assert.Equal(t, int(PermissionRead), maxPermission)
+
+		can, _, err = (&Project{ID: filterProjectID}).CanRead(s, admin)
+		require.NoError(t, err)
+		assert.False(t, can)
+
+		can, _, err = (&Project{ID: 1}).CanRead(s, admin)
+		require.NoError(t, err)
+		assert.True(t, can)
+	})
+}
