@@ -20,6 +20,7 @@ package caldav
 // collections, but they aggregate tasks living in real projects.
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -347,6 +348,80 @@ func TestGetResourcesByList_PseudoCollection(t *testing.T) {
 		})
 		require.NoError(t, err)
 		assert.Empty(t, resources)
+	})
+}
+
+func TestCollectionContainsAll_Chunked(t *testing.T) {
+	// All tasks the filter matches, interleaved with one the user cannot see, so a chunk
+	// boundary cannot be hidden by everything matching anyway.
+	candidates := []int64{1, 40, 41, 42, 43, 44, 45, 46}
+	allMembers := map[int64]bool{40: true, 41: true, 42: true, 43: true, 44: true, 45: true, 46: true}
+
+	// A full-size fixture would need 500+ tasks; lowering the bound exercises the same code.
+	useChunkSize := func(t *testing.T, size int) {
+		t.Helper()
+
+		previous := membershipQueryChunkSize
+		membershipQueryChunkSize = size
+		t.Cleanup(func() { membershipQueryChunkSize = previous })
+	}
+
+	membersOf := func(t *testing.T, storage *VikunjaCaldavProjectStorage, taskIDs []int64) map[int64]bool {
+		t.Helper()
+
+		s := db.NewSession()
+		defer s.Close()
+
+		members, err := storage.collectionContainsAll(s, taskIDs)
+		require.NoError(t, err)
+		return members
+	}
+
+	t.Run("resolves every member of a candidate set spanning several chunks", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		useChunkSize(t, 3)
+
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
+
+		require.Len(t, slices.Collect(slices.Chunk(candidates, membershipQueryChunkSize)), 3,
+			"the candidates must span more than one query")
+		assert.Equal(t, allMembers, membersOf(t, filterStorage(pseudoID), candidates))
+	})
+
+	t.Run("one query per candidate resolves the same members", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		useChunkSize(t, 1)
+
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
+
+		assert.Equal(t, allMembers, membersOf(t, filterStorage(pseudoID), candidates))
+	})
+
+	t.Run("a single chunk resolves the same members", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
+
+		require.Len(t, slices.Collect(slices.Chunk(candidates, membershipQueryChunkSize)), 1)
+		assert.Equal(t, allMembers, membersOf(t, filterStorage(pseudoID), candidates))
+	})
+
+	t.Run("no candidates means no query", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		useChunkSize(t, 3)
+
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
+
+		assert.Empty(t, membersOf(t, filterStorage(pseudoID), nil))
+	})
+
+	// Whichever chunk trips the permission error, the answer is "no members" - not the
+	// members earlier chunks already matched.
+	t.Run("an unreadable filter yields no members at all", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		useChunkSize(t, 3)
+
+		assert.Empty(t, membersOf(t, filterStorage(foreignFilterProjectID), candidates))
 	})
 }
 

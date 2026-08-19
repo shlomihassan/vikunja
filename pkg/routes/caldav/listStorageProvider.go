@@ -227,7 +227,7 @@ func (vcls *VikunjaCaldavProjectStorage) GetResourcesByList(rpaths []string) (re
 		return
 	}
 
-	// One membership query for the whole request: a multiget REPORT can name thousands
+	// One membership lookup for the whole request: a multiget REPORT can name thousands
 	// of hrefs and TaskCollection.ReadAll is expensive.
 	var candidates []int64
 	for _, t := range tasks {
@@ -351,6 +351,10 @@ func (vcls *VikunjaCaldavProjectStorage) canWriteCollection(s *xorm.Session) (bo
 	return denyArchived(vcls.project.CanWrite(s, vcls.user))
 }
 
+// One bind variable per candidate would exceed SQLite's limit of 999 once a multiget
+// REPORT names that many hrefs. A var only so tests can lower it.
+var membershipQueryChunkSize = 500
+
 // Callers must have access-gated the candidates first (via models.GetTasksByUIDs): the
 // favorites arm of TaskCollection.ReadAll is not project-scoped, so membership alone
 // does not prove the user may still read the task.
@@ -360,32 +364,35 @@ func (vcls *VikunjaCaldavProjectStorage) collectionContainsAll(s *xorm.Session, 
 		return members, nil
 	}
 
-	ids := make([]string, 0, len(taskIDs))
-	for _, id := range taskIDs {
-		ids = append(ids, strconv.FormatInt(id, 10))
-	}
-
-	tc := models.TaskCollection{
-		ProjectID: vcls.project.ID,
-		Filter:    "id in " + strings.Join(ids, ","),
-	}
-	// No paging - the filter already bounds the result to the candidates.
-	result, _, _, err := tc.ReadAll(s, vcls.user, "", 0, -1)
-	if err != nil {
-		// A stale href naming an unreadable saved filter is a miss: a 500 here would leak
-		// filter ids and abort the whole multiget REPORT.
-		if models.IsErrGenericForbidden(err) || models.IsErrSavedFilterDoesNotExist(err) {
-			return members, nil
+	for candidates := range slices.Chunk(taskIDs, membershipQueryChunkSize) {
+		ids := make([]string, 0, len(candidates))
+		for _, id := range candidates {
+			ids = append(ids, strconv.FormatInt(id, 10))
 		}
-		return nil, err
-	}
 
-	tasks, ok := result.([]*models.Task)
-	if !ok {
-		return nil, fmt.Errorf("unexpected task collection result type %T", result)
-	}
-	for _, t := range tasks {
-		members[t.ID] = true
+		tc := models.TaskCollection{
+			ProjectID: vcls.project.ID,
+			Filter:    "id in " + strings.Join(ids, ","),
+		}
+		// No paging - the filter already bounds the result to the candidates.
+		result, _, _, err := tc.ReadAll(s, vcls.user, "", 0, -1)
+		if err != nil {
+			// A stale href naming an unreadable saved filter is a miss: a 500 here would leak
+			// filter ids and abort the whole multiget REPORT. Unreadable applies to the whole
+			// collection, so drop earlier chunks instead of reporting a truncated membership.
+			if models.IsErrGenericForbidden(err) || models.IsErrSavedFilterDoesNotExist(err) {
+				return map[int64]bool{}, nil
+			}
+			return nil, err
+		}
+
+		tasks, ok := result.([]*models.Task)
+		if !ok {
+			return nil, fmt.Errorf("unexpected task collection result type %T", result)
+		}
+		for _, t := range tasks {
+			members[t.ID] = true
+		}
 	}
 
 	return members, nil
