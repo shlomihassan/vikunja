@@ -697,3 +697,88 @@ END:VCALENDAR`
 		db.AssertMissing(t, "tasks", map[string]interface{}{"uid": "uid-caldav-new"})
 	})
 }
+
+// caldav-go dispatches a PUT whose resource GetResource could not find to CreateResource,
+// so CreateResource decides the answer for stale hrefs and unreadable collections alike.
+func TestCreateResource_MissesBeforeDenials(t *testing.T) {
+	const newTaskContent = `BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Vikunja Todo App//EN
+BEGIN:VTODO
+UID:uid-caldav-new
+DTSTAMP:20230301T073337Z
+SUMMARY:New task
+END:VTODO
+END:VCALENDAR`
+
+	const existingTaskContent = `BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Vikunja Todo App//EN
+BEGIN:VTODO
+UID:uid-caldav-test
+DTSTAMP:20230301T073337Z
+SUMMARY:Recreated through the filter
+END:VTODO
+END:VCALENDAR`
+
+	create := func(t *testing.T, storage *VikunjaCaldavProjectStorage, uid, content string) error {
+		t.Helper()
+
+		storage.task = &models.Task{UID: uid}
+		// caldav-go only reaches CreateResource once GetResource reported a miss.
+		_, found, err := storage.GetResource(projectPath(storage.project.ID) + uid + ".ics")
+		require.ErrorIs(t, err, errs.ResourceNotFoundError)
+		require.False(t, found)
+
+		storage.task = &models.Task{UID: uid}
+		_, err = storage.CreateResource(projectPath(storage.project.ID)+uid+".ics", content)
+		return err
+	}
+
+	t.Run("a task the pseudo collection does not contain is not found", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingNothing)
+
+		err := create(t, filterStorage(pseudoID), "uid-caldav-test", existingTaskContent)
+		require.ErrorIs(t, err, errs.ResourceNotFoundError)
+		db.AssertCount(t, "tasks", builder.Eq{"uid": "uid-caldav-test"}, 1)
+	})
+
+	t.Run("a saved filter of another user is not found", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		err := create(t, filterStorage(foreignFilterProjectID), "uid-caldav-new", newTaskContent)
+		require.ErrorIs(t, err, errs.ResourceNotFoundError)
+		db.AssertCount(t, "tasks", builder.Eq{"uid": "uid-caldav-new"}, 0)
+	})
+
+	t.Run("a project the user has no access to is not found", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		err := create(t, storageFor(caldavOtherUser, inaccessibleProjectID), "uid-caldav-new", newTaskContent)
+		require.ErrorIs(t, err, errs.ResourceNotFoundError)
+		db.AssertCount(t, "tasks", builder.Eq{"uid": "uid-caldav-new"}, 0)
+	})
+
+	t.Run("a readable project without write access stays forbidden", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		// Project 3 is owned by user 3 and shared read-only with user 1.
+		err := create(t, storageFor(caldavOtherUser, 3), "uid-caldav-new", newTaskContent)
+		require.ErrorIs(t, err, errs.ForbiddenError)
+		db.AssertCount(t, "tasks", builder.Eq{"uid": "uid-caldav-new"}, 0)
+	})
+
+	t.Run("a new task in a writable project is created", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		err := create(t, storageFor(caldavFilterUser, 36), "uid-caldav-new", newTaskContent)
+		require.NoError(t, err)
+		db.AssertCount(t, "tasks", builder.Eq{
+			"uid":        "uid-caldav-new",
+			"title":      "New task",
+			"project_id": 36,
+		}, 1)
+	})
+}

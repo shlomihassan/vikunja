@@ -532,29 +532,32 @@ func (vcls *VikunjaCaldavProjectStorage) CreateResource(rpath, content string) (
 	s := db.NewSession()
 	defer s.Close()
 
+	// Denying here would make PUT an oracle for collections every other verb answers 404 for.
+	canRead, err := vcls.canReadCollection(s)
+	if err != nil {
+		_ = s.Rollback()
+		return nil, err
+	}
+	if !canRead {
+		_ = s.Rollback()
+		log.Debugf("User %v tried to create a caldav resource in project %v which they are not allowed to access", vcls.user.Username, vcls.project.ID)
+		return nil, errs.ResourceNotFoundError
+	}
+
 	vTask, _, err := caldav.ParseTaskFromVTODO(content)
 	if err != nil {
 		log.Errorf("[CALDAV] Failed to parse VTODO in CreateResource: %v", err)
 		log.Debugf("[CALDAV] VTODO content that failed to parse: %s", content)
+		_ = s.Rollback()
 		return nil, err
 	}
 
 	vTask.ProjectID = vcls.project.ID
 
-	// Check the permissions
-	canCreate, err := denyArchived(vTask.CanCreate(s, vcls.user))
-	if err != nil {
-		log.Errorf("[CALDAV] Permission check failed in CreateResource for user %s, project %d: %v", vcls.user.Username, vcls.project.ID, err)
-		return nil, err
-	}
-	if !canCreate {
-		log.Warningf("[CALDAV] User %s does not have permission to create task in project %d", vcls.user.Username, vcls.project.ID)
-		return nil, errs.ForbiddenError
-	}
-
-	// A client PUTting a UID that already exists is syncing a stale href - typically
-	// after the task moved to another project. Creating a second task would silently
-	// fork it (#3482), so 404 instead and let the client resync to the real collection.
+	// A client PUTting a UID that already exists is syncing a stale href - typically after
+	// the task moved to another project or out of this collection. Creating a second task
+	// would silently fork it (#3482), and answering 403 would strand the client on a
+	// permanent denial, so 404 and let it resync to the real collection.
 	if vTask.UID != "" {
 		existing, err := models.GetTasksByUIDs(s, []string{vTask.UID}, vcls.user)
 		if err != nil {
@@ -566,6 +569,19 @@ func (vcls *VikunjaCaldavProjectStorage) CreateResource(rpath, content string) (
 			log.Debugf("[CALDAV] Refusing to create task with already existing UID %s in project %d", vTask.UID, vcls.project.ID)
 			return nil, errs.ResourceNotFoundError
 		}
+	}
+
+	// Check the permissions
+	canCreate, err := denyArchived(vTask.CanCreate(s, vcls.user))
+	if err != nil {
+		log.Errorf("[CALDAV] Permission check failed in CreateResource for user %s, project %d: %v", vcls.user.Username, vcls.project.ID, err)
+		_ = s.Rollback()
+		return nil, err
+	}
+	if !canCreate {
+		log.Warningf("[CALDAV] User %s does not have permission to create task in project %d", vcls.user.Username, vcls.project.ID)
+		_ = s.Rollback()
+		return nil, errs.ForbiddenError
 	}
 
 	// Inbound CalDAV descriptions are markdown; store them as canonical HTML.
