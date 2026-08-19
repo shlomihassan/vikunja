@@ -42,9 +42,9 @@ type fakePlanka struct {
 	// validAPIKey / validJWT are accepted credentials; empty disables the method.
 	validAPIKey string
 	validJWT    string
-	// loginJWT is returned by POST /api/access-tokens; totp makes login return the pending step.
-	loginJWT string
-	totp     bool
+	// loginJWT is returned by POST /api/access-tokens; pendingStep makes login return that step instead.
+	loginJWT    string
+	pendingStep string
 	// meStatus, when set, is the status /api/users/me answers with instead of the user.
 	meStatus int
 	// fixtures maps a path to a testdata file served for the first page of that path.
@@ -81,9 +81,9 @@ func (f *fakePlanka) handler() http.Handler {
 			assert.Equal(f.t, "secret", body["password"])
 			_, hasHTTPOnly := body["withHttpOnlyToken"]
 			assert.False(f.t, hasHTTPOnly, "withHttpOnlyToken must not be sent")
-			if f.totp {
+			if f.pendingStep != "" {
 				w.WriteHeader(http.StatusForbidden)
-				_, _ = w.Write([]byte(`{"code":"E_FORBIDDEN","pendingToken":"pending","message":"TOTP verification required","step":"verify-totp"}`))
+				_, _ = w.Write([]byte(`{"code":"E_FORBIDDEN","pendingToken":"pending","message":"extra step required","step":"` + f.pendingStep + `"}`))
 				return
 			}
 			if f.loginJWT == "" {
@@ -497,13 +497,26 @@ func TestLoginWithPasswordRejected(t *testing.T) {
 
 func TestLoginWithPasswordTOTP(t *testing.T) {
 	f, srv := newFake(t)
-	f.totp = true
+	f.pendingStep = "verify-totp"
 
 	c, err := newClient(srv.URL)
 	require.NoError(t, err)
 	err = c.login(t.Context(), "", "user@example.com", "secret")
-	var errTOTP *ErrTOTPRequired
-	require.ErrorAs(t, err, &errTOTP)
+	var errStep *ErrLoginStepRequired
+	require.ErrorAs(t, err, &errStep)
+	assert.Equal(t, "verify-totp", errStep.Step)
+}
+
+func TestLoginWithPasswordAcceptTerms(t *testing.T) {
+	f, srv := newFake(t)
+	f.pendingStep = "accept-terms"
+
+	c, err := newClient(srv.URL)
+	require.NoError(t, err)
+	err = c.login(t.Context(), "", "user@example.com", "secret")
+	var errStep *ErrLoginStepRequired
+	require.ErrorAs(t, err, &errStep)
+	assert.Equal(t, "accept-terms", errStep.Step)
 }
 
 func TestLoginMissingCredentials(t *testing.T) {

@@ -248,8 +248,8 @@ func (c *client) loginWithPassword(ctx context.Context, username, password strin
 		return fmt.Errorf("could not decode planka login response: %w", err)
 	}
 
-	if result.Step == "verify-totp" {
-		return &ErrTOTPRequired{}
+	if result.Step != "" {
+		return &ErrLoginStepRequired{Step: result.Step}
 	}
 
 	switch resp.StatusCode {

@@ -706,7 +706,7 @@
       "password": "Password",
       "usernameRequired": "Please enter your username.",
       "passwordRequired": "Please enter your password.",
-      "passwordHelp": "Only works for local {name} accounts without two-factor authentication. Accounts using single sign-on need an API key.",
+      "passwordHelp": "Only works for local {name} accounts without two-factor authentication that have logged in to {name} at least once. Accounts using single sign-on need an API key.",
       "start": "Start import"
     },
     "csv": {
@@ -1517,7 +1517,7 @@
     "14002": "The permission {permission} of group {group} is invalid.",
     "14005": "A migration from this service is already running. Please wait until it is done.",
     "14006": "Planka rejected the provided credentials. Check the URL and the API key or username and password.",
-    "14007": "The Planka account requires two-factor authentication. Use an API key instead of username and password.",
+    "14007": "The Planka account requires an extra login step (two-factor code or accepting the terms). Log in to Planka in the browser once, or use an API key instead of username and password.",
     "14009": "A Planka URL and either an API key or username and password are required.",
     "14010": "Could not reach a Planka API at the given URL. Check the URL and that Vikunja can reach the instance."
   },

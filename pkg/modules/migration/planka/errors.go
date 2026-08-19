@@ -41,22 +41,26 @@ func (err *ErrInvalidCredentials) HTTPError() web.HTTPError {
 	}
 }
 
-// ErrTOTPRequired is returned when the Planka account has 2FA enabled, which the password login can't complete.
-type ErrTOTPRequired struct{}
+// ErrLoginStepRequired is returned when Planka's password login answers with a pending step
+// (e.g. two-factor verification or accepting the terms) instead of a session.
+type ErrLoginStepRequired struct {
+	Step string
+}
 
-func (err *ErrTOTPRequired) Error() string {
-	return "The Planka account requires two-factor authentication"
+func (err *ErrLoginStepRequired) Error() string {
+	return "The Planka account requires an extra login step: " + err.Step
 }
 
 // ErrCodeTOTPRequired holds the unique world-error code of this error
 const ErrCodeTOTPRequired = 14007
 
 // HTTPError holds the http error description
-func (err *ErrTOTPRequired) HTTPError() web.HTTPError {
+func (err *ErrLoginStepRequired) HTTPError() web.HTTPError {
 	return web.HTTPError{
-		HTTPCode: http.StatusBadRequest,
-		Code:     ErrCodeTOTPRequired,
-		Message:  "The Planka account requires two-factor authentication. Use an API key instead of username and password.",
+		HTTPCode:   http.StatusBadRequest,
+		Code:       ErrCodeTOTPRequired,
+		Message:    "The Planka account requires an extra login step (two-factor code or accepting the terms). Log in to Planka in the browser once, or use an API key instead of username and password.",
+		I18nParams: map[string]string{"step": err.Step},
 	}
 }
 
