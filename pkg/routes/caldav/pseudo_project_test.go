@@ -20,15 +20,19 @@ package caldav
 // collections, but they aggregate tasks living in real projects.
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"code.vikunja.io/api/pkg/db"
+	"code.vikunja.io/api/pkg/license"
 	"code.vikunja.io/api/pkg/models"
 	"code.vikunja.io/api/pkg/user"
 
+	"github.com/labstack/echo/v5"
 	"github.com/samedi/caldav-go/errs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -101,8 +105,10 @@ func TestSavedFilterCollection_ChildHrefs(t *testing.T) {
 	}
 }
 
-func TestSavedFilterCollection_ReadOnly(t *testing.T) {
-	const taskContent = `BEGIN:VCALENDAR
+// Marking a task done through a filter must work; only creating new tasks in a pseudo
+// collection stays forbidden (#3483).
+func TestPseudoCollection_Writes(t *testing.T) {
+	const newTaskContent = `BEGIN:VCALENDAR
 VERSION:2.0
 PRODID:-//Vikunja Todo App//EN
 BEGIN:VTODO
@@ -112,69 +118,215 @@ SUMMARY:New task
 END:VTODO
 END:VCALENDAR`
 
-	t.Run("create is forbidden", func(t *testing.T) {
+	const doneTaskContent = `BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Vikunja Todo App//EN
+BEGIN:VTODO
+UID:uid-caldav-test
+DTSTAMP:20230301T073337Z
+SUMMARY:Done through the filter
+STATUS:COMPLETED
+END:VTODO
+END:VCALENDAR`
+
+	// The PUT and DELETE flows in caldav-go both resolve the resource first, which is what
+	// puts the full task - including its real project - into the storage.
+	resolve := func(t *testing.T, storage *VikunjaCaldavProjectStorage, rpath string) {
+		t.Helper()
+
+		storage.task = &models.Task{UID: "uid-caldav-test"}
+		_, found, err := storage.GetResource(rpath)
+		require.NoError(t, err)
+		require.True(t, found)
+	}
+
+	t.Run("create through a filter is forbidden", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
 
 		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
 		storage := filterStorage(pseudoID)
 		storage.task = &models.Task{UID: "uid-caldav-new"}
 
-		_, err := storage.CreateResource(projectPath(pseudoID)+"uid-caldav-new.ics", taskContent)
+		_, err := storage.CreateResource(projectPath(pseudoID)+"uid-caldav-new.ics", newTaskContent)
 		require.ErrorIs(t, err, errs.ForbiddenError)
 		db.AssertMissing(t, "tasks", map[string]interface{}{"uid": "uid-caldav-new"})
 	})
 
-	t.Run("update is forbidden", func(t *testing.T) {
-		db.LoadAndAssertFixtures(t)
-
-		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
-		storage := filterStorage(pseudoID)
-		storage.task = &models.Task{ID: 40, UID: "uid-caldav-test"}
-
-		_, err := storage.UpdateResource(projectPath(pseudoID)+"uid-caldav-test.ics", taskContent)
-		require.ErrorIs(t, err, errs.ForbiddenError)
-		db.AssertCount(t, "tasks", builder.Eq{"id": 40, "title": "Title Caldav Test"}, 1)
-	})
-
-	t.Run("delete is forbidden", func(t *testing.T) {
-		db.LoadAndAssertFixtures(t)
-
-		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
-		storage := filterStorage(pseudoID)
-		storage.task = &models.Task{ID: 40, UID: "uid-caldav-test"}
-
-		err := storage.DeleteResource(projectPath(pseudoID) + "uid-caldav-test.ics")
-		require.ErrorIs(t, err, errs.ForbiddenError)
-		// Deletion only stamps deleted_at, so mere existence of the row proves nothing.
-		db.AssertCount(t, "tasks", builder.And(builder.Eq{"id": 40}, builder.IsNull{"deleted_at"}), 1)
-	})
-
-	t.Run("favorites are forbidden too", func(t *testing.T) {
+	t.Run("create through favorites is forbidden", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
 
 		storage := filterStorage(models.FavoritesPseudoProjectID)
 		storage.task = &models.Task{UID: "uid-caldav-new"}
 
-		_, err := storage.CreateResource("/dav/projects/-1/uid-caldav-new.ics", taskContent)
+		_, err := storage.CreateResource(projectPath(models.FavoritesPseudoProjectID)+"uid-caldav-new.ics", newTaskContent)
 		require.ErrorIs(t, err, errs.ForbiddenError)
 		db.AssertMissing(t, "tasks", map[string]interface{}{"uid": "uid-caldav-new"})
 	})
 
-	t.Run("a read-only share is forbidden too", func(t *testing.T) {
+	t.Run("update of a filter member succeeds and leaves it in its project", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
+		rpath := projectPath(pseudoID) + "uid-caldav-test.ics"
+		storage := filterStorage(pseudoID)
+		resolve(t, storage, rpath)
+
+		_, err := storage.UpdateResource(rpath, doneTaskContent)
+		require.NoError(t, err)
+		db.AssertCount(t, "tasks", builder.Eq{
+			"id":         40,
+			"title":      "Done through the filter",
+			"done":       true,
+			"project_id": 36,
+		}, 1)
+	})
+
+	t.Run("delete of a filter member succeeds", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
+		rpath := projectPath(pseudoID) + "uid-caldav-test.ics"
+		storage := filterStorage(pseudoID)
+		resolve(t, storage, rpath)
+
+		require.NoError(t, storage.DeleteResource(rpath))
+		// Deletion only stamps deleted_at, so mere existence of the row proves nothing.
+		db.AssertCount(t, "tasks", builder.And(builder.Eq{"id": 40}, builder.IsNull{"deleted_at"}), 0)
+	})
+
+	t.Run("update of a task the filter does not contain is not found", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingNothing)
+		storage := filterStorage(pseudoID)
+		storage.task = &models.Task{ID: 40, UID: "uid-caldav-test", ProjectID: 36}
+
+		_, err := storage.UpdateResource(projectPath(pseudoID)+"uid-caldav-test.ics", doneTaskContent)
+		require.ErrorIs(t, err, errs.ResourceNotFoundError)
+		db.AssertCount(t, "tasks", builder.Eq{"id": 40, "title": "Title Caldav Test"}, 1)
+	})
+
+	t.Run("delete of a task the filter does not contain is not found", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingNothing)
+		storage := filterStorage(pseudoID)
+		storage.task = &models.Task{ID: 40, UID: "uid-caldav-test", ProjectID: 36}
+
+		err := storage.DeleteResource(projectPath(pseudoID) + "uid-caldav-test.ics")
+		require.ErrorIs(t, err, errs.ResourceNotFoundError)
+		db.AssertCount(t, "tasks", builder.And(builder.Eq{"id": 40}, builder.IsNull{"deleted_at"}), 1)
+	})
+
+	t.Run("a read-only share still refuses updates", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
 
 		// Project 3 is owned by user 3 and shared read-only with user 1.
 		storage := storageFor(caldavOtherUser, 3)
 		storage.task = &models.Task{UID: "uid-caldav-new"}
 
-		_, err := storage.UpdateResource(projectPath(3)+"uid-caldav-new.ics", taskContent)
+		_, err := storage.UpdateResource(projectPath(3)+"uid-caldav-new.ics", newTaskContent)
 		require.ErrorIs(t, err, errs.ForbiddenError)
 		db.AssertMissing(t, "tasks", map[string]interface{}{"uid": "uid-caldav-new"})
 	})
 }
 
-// ProjectHandler answers OPTIONS with a reduced Allow header whenever this call denies,
-// because caldav-go would otherwise advertise PUT and DELETE unconditionally.
+// canReadCollection used to have to tolerate ErrProjectDoesNotExist because CanRead
+// errored out for instance admins on a pseudo id; d5332ac3b fixed that in the model.
+func TestCanReadCollection_InstanceAdmin(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	license.SetForTests([]license.Feature{license.FeatureAdminPanel})
+	defer license.ResetForTests()
+
+	s := db.NewSession()
+	defer s.Close()
+
+	_, err := s.ID(int64(2)).Cols("is_admin").Update(&user.User{IsAdmin: true})
+	require.NoError(t, err)
+
+	admin := &user.User{ID: 2, IsAdmin: true}
+
+	t.Run("favorites", func(t *testing.T) {
+		can, err := storageFor(admin, models.FavoritesPseudoProjectID).canReadCollection(s)
+		require.NoError(t, err)
+		assert.True(t, can)
+	})
+
+	t.Run("a saved filter of another user", func(t *testing.T) {
+		can, err := storageFor(admin, foreignFilterProjectID).canReadCollection(s)
+		require.NoError(t, err)
+		assert.False(t, can)
+	})
+}
+
+// The reduced Allow header must keep advertising PUT and DELETE for pseudo collections,
+// without turning OPTIONS into an oracle for collections the user cannot read.
+func TestProjectHandlerOPTIONS(t *testing.T) {
+	options := func(t *testing.T, u *user.User, projectID int64) *httptest.ResponseRecorder {
+		t.Helper()
+
+		rec := httptest.NewRecorder()
+		c := echo.New().NewContext(httptest.NewRequest(http.MethodOptions, projectPath(projectID), nil), rec)
+		c.Set("userBasicAuth", u)
+		c.SetPathValues(echo.PathValues{{Name: "project", Value: strconv.FormatInt(projectID, 10)}})
+		require.NoError(t, ProjectHandler(c))
+		return rec
+	}
+
+	t.Run("a saved filter advertises PUT and DELETE", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
+		rec := options(t, caldavFilterUser, pseudoID)
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Contains(t, rec.Header().Get("Allow"), "PUT")
+		assert.Contains(t, rec.Header().Get("Allow"), "DELETE")
+	})
+
+	t.Run("favorites advertise PUT and DELETE", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		rec := options(t, caldavFilterUser, models.FavoritesPseudoProjectID)
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Contains(t, rec.Header().Get("Allow"), "PUT")
+		assert.Contains(t, rec.Header().Get("Allow"), "DELETE")
+	})
+
+	t.Run("a read-only share does not", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		// Project 3 is owned by user 3 and shared read-only with user 1.
+		rec := options(t, caldavOtherUser, 3)
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.NotContains(t, rec.Header().Get("Allow"), "PUT")
+		assert.NotContains(t, rec.Header().Get("Allow"), "DELETE")
+	})
+
+	t.Run("an archived project does not", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		archiveProject(t, 36)
+
+		rec := options(t, caldavFilterUser, 36)
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.NotContains(t, rec.Header().Get("Allow"), "PUT")
+		assert.NotContains(t, rec.Header().Get("Allow"), "DELETE")
+	})
+
+	t.Run("a saved filter of another user is not found", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		assert.Equal(t, http.StatusNotFound, options(t, caldavFilterUser, foreignFilterProjectID).Code)
+	})
+
+	t.Run("a project without access is not found", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+
+		assert.Equal(t, http.StatusNotFound, options(t, caldavOtherUser, inaccessibleProjectID).Code)
+	})
+}
+
+// ProjectHandler answers OPTIONS with a reduced Allow header whenever this call denies for
+// a real project, because caldav-go would otherwise advertise PUT and DELETE unconditionally.
 func TestCollectionWritability(t *testing.T) {
 	canWrite := func(t *testing.T, u *user.User, projectID int64) bool {
 		t.Helper()
@@ -441,6 +593,17 @@ func archiveProject(t *testing.T, projectID int64) {
 	require.NoError(t, s.Commit())
 }
 
+func favoriteTask(t *testing.T, taskID int64, u *user.User) {
+	t.Helper()
+
+	s := db.NewSession()
+	defer s.Close()
+
+	_, err := s.Insert(&models.Favorite{EntityID: taskID, UserID: u.ID, Kind: models.FavoriteKindTask})
+	require.NoError(t, err)
+	require.NoError(t, s.Commit())
+}
+
 // Project.CanWrite returns ErrProjectIsArchived as its error; propagating it made
 // caldav-go answer 500 instead of 403.
 func TestArchivedProject_WritesAreForbidden(t *testing.T) {
@@ -489,6 +652,38 @@ END:VCALENDAR`
 		require.ErrorIs(t, err, errs.ForbiddenError)
 		// Deletion only stamps deleted_at, so mere existence of the row proves nothing.
 		db.AssertCount(t, "tasks", builder.And(builder.Eq{"id": 40}, builder.IsNull{"deleted_at"}), 1)
+	})
+
+	// Favorites, unlike a saved filter, keep aggregating tasks of archived projects.
+	t.Run("a task reached through favorites is forbidden too", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		favoriteTask(t, 40, caldavFilterUser)
+		archiveProject(t, 36)
+
+		rpath := projectPath(models.FavoritesPseudoProjectID) + "uid-caldav-test.ics"
+		storage := filterStorage(models.FavoritesPseudoProjectID)
+		storage.task = &models.Task{ID: 40, UID: "uid-caldav-test", ProjectID: 36}
+
+		_, err := storage.UpdateResource(rpath, taskContent)
+		require.ErrorIs(t, err, errs.ForbiddenError)
+		db.AssertCount(t, "tasks", builder.Eq{"id": 40, "title": "Title Caldav Test"}, 1)
+
+		require.ErrorIs(t, storage.DeleteResource(rpath), errs.ForbiddenError)
+		db.AssertCount(t, "tasks", builder.And(builder.Eq{"id": 40}, builder.IsNull{"deleted_at"}), 1)
+	})
+
+	// A saved filter only ever spans non-archived projects, so the task stops being a member.
+	t.Run("a task reached through a saved filter is not found", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		archiveProject(t, 36)
+
+		pseudoID := createSavedFilter(t, caldavFilterUser, caldavFilterMatchingTasks)
+		storage := filterStorage(pseudoID)
+		storage.task = &models.Task{ID: 40, UID: "uid-caldav-test", ProjectID: 36}
+
+		_, err := storage.UpdateResource(projectPath(pseudoID)+"uid-caldav-test.ics", taskContent)
+		require.ErrorIs(t, err, errs.ResourceNotFoundError)
+		db.AssertCount(t, "tasks", builder.Eq{"id": 40, "title": "Title Caldav Test"}, 1)
 	})
 
 	t.Run("archival inherited from a parent project is forbidden too", func(t *testing.T) {

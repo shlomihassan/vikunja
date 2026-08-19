@@ -125,10 +125,14 @@ func ProjectHandler(c *echo.Context) error {
 				return c.String(http.StatusNotFound, "Project not found")
 			}
 
-			log.Debugf("[CALDAV] OPTIONS for read-only project %d by user %s", storage.project.ID, u.Username)
-			c.Response().Header().Set("DAV", "1, 3, calendar-access")
-			c.Response().Header().Set("Allow", "GET, HEAD, OPTIONS, PROPFIND, REPORT")
-			return c.NoContent(http.StatusOK)
+			// A pseudo collection cannot be written to as a collection, but PUT and DELETE
+			// of the tasks it aggregates go through to their real projects.
+			if !models.IsPseudoProjectID(storage.project.ID) {
+				log.Debugf("[CALDAV] OPTIONS for read-only project %d by user %s", storage.project.ID, u.Username)
+				c.Response().Header().Set("DAV", "1, 3, calendar-access")
+				c.Response().Header().Set("Allow", "GET, HEAD, OPTIONS, PROPFIND, REPORT")
+				return c.NoContent(http.StatusOK)
+			}
 		}
 	}
 

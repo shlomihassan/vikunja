@@ -329,17 +329,11 @@ func denyArchived(can bool, err error) (bool, error) {
 	return can, err
 }
 
-// checkReadPermissionsForProjects takes its instance-admin branch ahead of the pseudo
-// project cases, so for an instance admin a pseudo id finds no row and errors instead
-// of returning a verdict. Treat that as "not readable".
 func (vcls *VikunjaCaldavProjectStorage) canReadCollection(s *xorm.Session) (bool, error) {
 	if vcls.project == nil {
 		return false, nil
 	}
 	can, _, err := vcls.project.CanRead(s, vcls.user)
-	if models.IsErrProjectDoesNotExist(err) {
-		return false, nil
-	}
 	return can, err
 }
 
@@ -349,6 +343,42 @@ func (vcls *VikunjaCaldavProjectStorage) canWriteCollection(s *xorm.Session) (bo
 		return false, nil
 	}
 	return denyArchived(vcls.project.CanWrite(s, vcls.user))
+}
+
+// GHSA-48ch-p4gq-x46x: a task addressed through a collection must belong to it. A pseudo
+// collection has no project_id to compare against, so membership stands in.
+func (vcls *VikunjaCaldavProjectStorage) taskInCollection(s *xorm.Session, task *models.Task) (bool, error) {
+	if models.IsPseudoProjectID(vcls.project.ID) {
+		return vcls.collectionContains(s, task.ID)
+	}
+	return task.ProjectID == vcls.project.ID, nil
+}
+
+// A pseudo collection has no permissions of its own, so it cannot gate anything: membership
+// takes the place of the collection gate and the task's own project decides the rest.
+func (vcls *VikunjaCaldavProjectStorage) checkCollectionWrite(s *xorm.Session, task *models.Task) error {
+	if vcls.project == nil || !models.IsPseudoProjectID(vcls.project.ID) {
+		canWrite, err := vcls.canWriteCollection(s)
+		if err != nil {
+			return err
+		}
+		if !canWrite {
+			return errs.ForbiddenError
+		}
+		return nil
+	}
+
+	if task == nil {
+		return errs.ResourceNotFoundError
+	}
+	in, err := vcls.taskInCollection(s, task)
+	if err != nil {
+		return err
+	}
+	if !in {
+		return errs.ResourceNotFoundError
+	}
+	return nil
 }
 
 // One bind variable per candidate would exceed SQLite's limit of 999 once a multiget
@@ -613,14 +643,9 @@ func (vcls *VikunjaCaldavProjectStorage) UpdateResource(rpath, content string) (
 	s := db.NewSession()
 	defer s.Close()
 
-	canWrite, err := vcls.canWriteCollection(s)
-	if err != nil {
+	if err := vcls.checkCollectionWrite(s, vcls.task); err != nil {
 		_ = s.Rollback()
 		return nil, err
-	}
-	if !canWrite {
-		_ = s.Rollback()
-		return nil, errs.ForbiddenError
 	}
 
 	vTask, props, err := caldav.ParseTaskFromVTODO(content)
@@ -636,9 +661,13 @@ func (vcls *VikunjaCaldavProjectStorage) UpdateResource(rpath, content string) (
 
 	// Explicitly set the ProjectID in case the task now belongs to a different project:
 	vTask.ProjectID = vcls.project.ID
+	if models.IsPseudoProjectID(vcls.project.ID) {
+		// A pseudo id is no project to move the task into; leave it where it lives.
+		vTask.ProjectID = vcls.task.ProjectID
+	}
 
 	// Check the permissions
-	canUpdate, err := vTask.CanUpdate(s, vcls.user)
+	canUpdate, err := denyArchived(vTask.CanUpdate(s, vcls.user))
 	if err != nil {
 		log.Errorf("[CALDAV] Permission check failed in UpdateResource for user %s, task %d: %v", vcls.user.Username, vcls.task.ID, err)
 		_ = s.Rollback()
@@ -681,7 +710,13 @@ func (vcls *VikunjaCaldavProjectStorage) UpdateResource(rpath, content string) (
 	}
 
 	// Re-assert GHSA-48ch-p4gq-x46x: the GetResource guard ran in a different, already committed session.
-	if stored.ProjectID != vcls.project.ID {
+	inCollection, err := vcls.taskInCollection(s, stored)
+	if err != nil {
+		_ = s.Rollback()
+		events.CleanupPending(s)
+		return nil, err
+	}
+	if !inCollection {
 		_ = s.Rollback()
 		events.CleanupPending(s)
 		return nil, errs.ResourceNotFoundError
@@ -725,8 +760,6 @@ func (vcls *VikunjaCaldavProjectStorage) UpdateResource(rpath, content string) (
 	if vTask.Reminders != nil {
 		base.Reminders = vTask.Reminders
 	}
-	// No-op: cross-project moves are already rejected by the GHSA-48ch-p4gq-x46x guard above.
-	base.ProjectID = vcls.project.ID
 
 	err = base.Update(s, vcls.user)
 	if err != nil {
@@ -782,14 +815,9 @@ func (vcls *VikunjaCaldavProjectStorage) DeleteResource(_ string) error {
 	s := db.NewSession()
 	defer s.Close()
 
-	canWrite, err := vcls.canWriteCollection(s)
-	if err != nil {
+	if err := vcls.checkCollectionWrite(s, vcls.task); err != nil {
 		_ = s.Rollback()
 		return err
-	}
-	if !canWrite {
-		_ = s.Rollback()
-		return errs.ForbiddenError
 	}
 
 	if vcls.task == nil {
@@ -797,7 +825,7 @@ func (vcls *VikunjaCaldavProjectStorage) DeleteResource(_ string) error {
 		return nil
 	}
 
-	canDelete, err := vcls.task.CanDelete(s, vcls.user)
+	canDelete, err := denyArchived(vcls.task.CanDelete(s, vcls.user))
 	if err != nil {
 		_ = s.Rollback()
 		events.CleanupPending(s)
