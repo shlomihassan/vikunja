@@ -1,5 +1,5 @@
-import {MILLISECONDS_A_WEEK} from '@/constants/date'
+import {MILLISECONDS_A_DAY} from '@/constants/date'
 
 export function getNextWeekDate(): Date {
-	return new Date((new Date()).getTime() + MILLISECONDS_A_WEEK)
+	return new Date((new Date()).getTime() + MILLISECONDS_A_DAY)
 }
