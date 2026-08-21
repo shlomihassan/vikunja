@@ -264,6 +264,19 @@ func TestTaskAttachment_Permissions(t *testing.T) {
 			require.NoError(t, err)
 			assert.False(t, can)
 		})
+		t.Run("Forbidden, read-only project member", func(t *testing.T) {
+			db.LoadAndAssertFixtures(t)
+			s := db.NewSession()
+			defer s.Close()
+
+			// User 1 only has read permission on project 3 (see users_projects fixture id 1),
+			// and task 32 belongs to that project. A read-only member must not be able to
+			// delete attachments uploaded by someone else, only users with write access should.
+			ta := &TaskAttachment{TaskID: 32}
+			can, err := ta.CanDelete(s, u)
+			require.NoError(t, err)
+			assert.False(t, can, "a read-only project member should not be able to delete task attachments")
+		})
 	})
 	t.Run("Can Create", func(t *testing.T) {
 		t.Run("Allowed", func(t *testing.T) {

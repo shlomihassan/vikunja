@@ -29,9 +29,12 @@ func (ta *TaskAttachment) CanRead(s *xorm.Session, a web.Auth) (bool, int, error
 
 // CanDelete checks if the user can delete an attachment
 func (ta *TaskAttachment) CanDelete(s *xorm.Session, a web.Auth) (bool, error) {
+	// A user needs write access to the task to delete attachments on it - read access
+	// (e.g. a read-only project member or a read-only link share) is not enough,
+	// since that would allow anyone who can merely see the task to delete other
+	// people's attachments.
 	t := &Task{ID: ta.TaskID}
-	canRead, _, err := t.CanRead(s, a)
-	return canRead, err
+	return t.CanUpdate(s, a)
 }
 
 // CanCreate checks if the user can create an attachment
